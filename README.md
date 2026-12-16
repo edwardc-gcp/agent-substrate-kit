@@ -1,59 +1,102 @@
-# Agent Substrate Kit (`agent-substrate-kit`)
+# `agent-substrate-kit` (`ate-kit`)
 
-A lightweight, high-signal [Agent Plugin](https://agent-plugins.org/) for **CNCF Agent Substrate (`ate.dev`, `v1.1.x`, with `v1.0.x` compatibility notes)**, built **Antigravity (`agy`) first** and designed to work across **Kind, GKE, EKS, AKS, and generic Kubernetes clusters**.
+The CLI and skills that turn any coding agent into an expert at adopting, operating, hardening, and triaging stateful AI agents on **CNCF Agent Substrate (`ate.dev`)** across GKE, EKS, AKS, and Kind.
 
-Because Agent Substrate `v1.1.x` is new, coding agents without grounding frequently confuse it with GKE Agent Sandbox, emit obsolete `v1alpha1` fields (`readyz`, `snapshotsConfig`), select incompatible Worker node pools (`e2-*`, Autopilot, or GKE Sandbox), place secrets into snapshots, or delete GKE clusters before `ate-system` (orphaning a 500 GiB PostgreSQL Persistent Disk). `agent-substrate-kit` helps catch these failure modes while keeping context overhead minimal.
+**Works seamlessly with:** [Antigravity CLI (`agy`)](https://antigravity.google/) • [Claude Code](https://docs.anthropic.com/en/docs/claude-code) • [Codex](https://github.com/openai/codex) • *and standalone in any terminal without a coding agent.*
 
 ---
 
-## Installation (Google Antigravity / `agy`)
+## Why `ate-kit`?
+
+Base coding models have zero built-in knowledge of CNCF Agent Substrate (`kubectl ate`), and standard Kubernetes intuition breaks on Day 2:
+
+- `WorkerPool` / `SandboxConfig` live in Kubernetes `etcd` (`kubectl`), while `Atespace`, `ActorTemplate`, `Actor`, `Tag`, `EgressPolicy`, and `AccessPolicy` live in PostgreSQL (`kubectl ate`).
+- `ActorTemplate` is immutable: upgrading `v1 -> v2` requires identical `volumes`/`volumeMounts`, falls back to `SNAPSHOT_FIDELITY_VOLUMES`, and deadlocks single-slot WorkerPools if you create `v2` before suspending the running Actor.
+- `uvicorn >= 0.29` (including `0.55.0`) removed `Server.install_signal_handlers()`; PID 1 must override `Server.handle_exit()` to stay alive on `SIGTERM` during the 30-minute eviction window.
+- `kubectl ate get egress-policy` exits `0` even when no policy exists, and live updates require preserving `metadata.uid`/`version` plus waiting up to 15s for DNS + egress cache convergence.
+- Deleting a GKE cluster before removing `ate-system` and waiting for `data-postgres-0` PV release leaves behind a billable **500 GiB Persistent Disk**.
+
+`ate-kit` encodes these invariants into **one zero-dependency CLI** plus **3 modular skills** (`substrate-workflow`, `substrate-adopt`, `substrate-ops`) so your coding agent executes Day-2 operations reliably on the first try.
+
+---
+
+## Get Started
+
+**Prerequisites:** Python 3.9+, `kubectl`, `kubectl-ate`, and optionally [`uv`](https://docs.astral.sh/uv/getting-started/installation/).
+
+### Option 1: Hand `setup.md` to your coding agent (recommended)
+
+Paste this prompt into Antigravity CLI (`agy`), Claude Code, or Codex:
+
+```text
+Follow https://raw.githubusercontent.com/edwardc-gcp/agent-substrate-kit/main/setup.md
+```
+
+Your coding agent will explain what setup installs, offer `--dry-run` or `--workspace`, install `ate-kit` + skills, and immediately load `substrate-workflow/SKILL.md`.
+
+### Option 2: Install directly from your terminal
 
 ```bash
+uv tool install --force git+https://github.com/edwardc-gcp/agent-substrate-kit.git
+ate-kit setup
+```
+
+<details>
+<summary>Alternative: one-shot via uvx, pip, or Antigravity plugin install</summary>
+
+```bash
+# One-shot via uvx
+uvx --from git+https://github.com/edwardc-gcp/agent-substrate-kit.git ate-kit setup
+
+# Standard pip
+pip install --user git+https://github.com/edwardc-gcp/agent-substrate-kit.git
+ate-kit setup
+
+# Antigravity CLI plugin install
 agy plugin install https://github.com/edwardc-gcp/agent-substrate-kit.git
 ```
 
-Or test locally during development by linking this repository into `~/.gemini/config/plugins/agent-substrate-kit`.
-
-> **Multi-agent roadmap:** `v0.1.0` prioritizes Google Antigravity (`agy`). `scripts/ate_guard.sh` already parses both Antigravity (`toolCall.args.CommandLine`) and Claude Code / Codex (`tool_input.command`) payloads; `v0.2.0` will add platform manifests (`.claude-plugin/`, `.agents/plugins/`) and a Claude/Codex `hooks/hooks.json` entry using `${CLAUDE_PLUGIN_ROOT}`.
+</details>
 
 ---
 
-## Design Philosophy: Lite & Robust
+## Agent Skills
 
-- **Zero doc bloat (Pointer + Delta):** Rather than duplicating thousands of lines from `https://ate.dev` that drift every release, `references/ate_docs_map.md` maps tasks directly to `https://ate.dev/llms.txt`, per-page raw Markdown endpoints (`/index.md`), and official GKE docs. Bundled references carry only high-delta gotchas, runtime contracts, and GKE-specific constraints.
-- **Minimal always-on footprint:** `rules/AGENTS.md` stays concise (~175 tokens, scoped to Agent Substrate work); full procedures live in two on-demand skills (`0` tokens at rest).
-- **Cloud-agnostic core + GKE auto-detection:** Scripts auto-detect the cluster provider from `kubectl` node `providerID` (`gce://`, `kind://`, `aws://`, `azure://`, or bare-metal/generic). No `gcloud` binary is required by any helper script.
-- **Best-effort, overridable `PreToolUse` safety speed bump:** `hooks.json` runs `env -u BASH_ENV bash ./scripts/ate_guard.sh` (backed by `scripts/ate_guard.py`, GNU Bash 3.2+ and Python 3.8+ compatible). Small payloads (≤ 8 KB) with unquoted non-Substrate commands exit in pure Bash (~10 ms); larger, quoted, or Substrate-related commands are parsed in a single Python pass with a 64 KB command cap, a 2.5 s watchdog, and a `timeout 4` wrapper when available. The hook uses `force_ask` (never hard `deny`), prompts when common destructive operands (`-f`/`-k`, `-n "$ns"`, loops, `xargs`, `$(...)`, or missing `python3`) cannot be statically resolved, and aims to keep friction low for unrelated Kubernetes/GKE work.
-
-## Known Limitations
-
-The `PreToolUse` hook is a **safety speed bump for well-meaning coding agents**, not an adversarial security sandbox. It does **not** cover:
-
-- **Interpreters and build tools** (`python`, `make`, `npm`, `node`, etc.) — apart from explicit `make teardown` and `go run ./cmd/{kubectl-ate,ate-setup}` heuristics.
-- **Deliberate shell obfuscation** (`base64 | sh`, `k''ubectl`, `kube\ctl`, mixed-case binary names on case-insensitive filesystems).
-- **Unresolvable scripts** — compiled binaries, scripts downloaded or generated dynamically at runtime, or scripts exceeding the static inspection cap (which prompt or skip depending on context).
-- **Input sent to an already-running shell** — e.g., `manage_task send_input`, interactive REPLs, or background daemons outside the `run_command|Bash` tool matcher.
+| Skill | What your coding agent learns |
+| :--- | :--- |
+| **`substrate-workflow`** | Entry-point router printed by `ate-kit setup`; enforces two-control-plane discipline, `ate-kit` command preference, explicit approval before destructive actions, and objective verification gates |
+| **`substrate-adopt`** | Onboarding & refactoring agent code for Agent Substrate: Zero-Secrets Egress, MITM trust bundles, `durableDir`, `uvicorn >= 0.29` `handle_exit` for `SIGTERM`, Golden Snapshot determinism, idle-suspend gateways + 5s Request Parking |
+| **`substrate-ops`** | Day-2 operations with `ate-kit`: capacity-safe `v1 -> v2` upgrades, Tag cloning, `ACTOR_STATE_CRASHED` recovery (`revert`), OpenFGA `AccessPolicy` (`--token-file`), live `EgressPolicy` updates, cross-pod `--trace` & Cloud Logging triage, and safe teardown |
 
 ---
 
-## What's Included
+## CLI Commands
 
-| Component | Path | Role |
-| :--- | :--- | :--- |
-| **Always-on guardrails** | `rules/AGENTS.md` | Short invariants (two control planes and core safety boundaries, scoped to Agent Substrate) |
-| **Adoption skill** | `skills/substrate-adopt/SKILL.md` | Cluster preflight, "Substratizing" existing agent code (Zero-Secrets, `durableDir`, `SIGTERM`), `ate.dev/v1` YAML/JSON validation |
-| **Day 2 Ops skill** | `skills/substrate-ops/SKILL.md` | Safe `v1 → v2` upgrades with `Tag`, `CRASHED → revert`, `AccessPolicy` RBAC, dynamic `EgressPolicy`, 4-stage rolling upgrades, cross-plane triage, ordered cleanup |
-| **`PreToolUse` hook** | `hooks.json` + `scripts/ate_guard.sh` + `scripts/ate_guard.py` | Prompts (`force_ask`) before risky Agent Substrate operations (incompatible GKE Worker pool flags, Substrate cluster/node-pool/VM/bucket deletes, `ate-setup delete` / `cleanup-gcp` / `make teardown`, server-side `--preview` / `ATE_PREVIEW` / `--config`, `kubectl ate` deletes / `revert` / JWT key removal, `ate-system` / `ate-*` namespace / CRD / PVC wipes, `scale --replicas=0`, `patch` replicas to 0, `replace --force`, indirect bulk deletes, Worker Pod/Deployment deletes by label, `ate-*` namespace, or Substrate prefix) |
-| **Helper scripts** | `scripts/ate_preflight.sh`, `ate_validate.sh` + `ate_validate.py`, `ate_triage.sh` | Deterministic health tables, structured offline YAML/JSON guardrail checks, and cross-plane (`kubectl` + `kubectl ate` + logs) triage snapshots |
-| **Delta references** | `references/*.md` | `ate_docs_map.md`, `cli_and_state_cheatsheet.md`, `agent_contracts.md`, `provider_gke.md` |
+Every mutating command supports `--dry-run` and structured `--json` output (and works standalone in any terminal without a coding agent):
+
+| Command | What it does |
+| :--- | :--- |
+| `ate-kit setup [--dry-run] [--workspace]` | Installs the 3 skills into detected coding agents (`agy`, Claude Code, Codex), checks `kubectl`/`kubectl-ate`, and prints `substrate-workflow/SKILL.md` on the last line |
+| `ate-kit preflight` | Checks K8s >=1.37, `PodCertificateRequest`/`ClusterTrustBundle`, `ate.dev/v1` CRDs, `ate-system` health, and uniform x86 Worker nodes (GKE, EKS, AKS, Kind) |
+| `ate-kit validate <path> [--compare-volumes <v1.yaml>]` | Offline static validator catching `e2-*`, `:latest`, obsolete `readyz`/`v1alpha1`, inline secrets, forbidden mounts, and `v1`/`v2` volume/mount mismatches |
+| `ate-kit upgrade <actor> -a <ns> --to-template <v2>` | Capacity-safe atomic upgrade: verifies volume parity, suspends (`--mode=sync`) + creates rollback Tag *before* registering `v2` Golden Snapshot, updates actor, resumes with `--trace` |
+| `ate-kit access bind -a <ns> --sa <ns:sa> --role <role>` | Creates SA (optional), binds least-privilege OpenFGA `AccessPolicy`, and mints `--audience api.ate-system.svc` JWT (`--token-out`, `chmod 600`) |
+| `ate-kit egress allow <actor> -a <ns> --host <host>` | Safe live `EgressPolicy` read-modify-write preserving `metadata.uid`/`version`, handling empty exit-0 trap, supporting `--replace-header` and `--wait` (15s TTL) |
+| `ate-kit triage <actor> -a <ns> [--worker-ns <ns>]` | Cross-plane RCA across Substrate Actor, EgressPolicy, Workers, `ate-system`, Worker Pod events, actor logs, and GKE Cloud Logging filter |
+| `ate-kit teardown -a <ns> [--full-cluster] [--yes]` | Ordered teardown requiring `--yes` (or `--dry-run`), refusing GKE cluster delete until `data-postgres-0` PV is released, and checking for orphaned 500 GiB disks |
+| `ate-kit docs` | Prints curated raw Markdown `ate.dev` documentation URLs |
 
 ---
 
-## Development & Testing
-
-All scripts and hook rules have offline hermetic unit tests using a stubbed `kubectl` / `kubectl-ate` binary:
+## Development & Offline Verification
 
 ```bash
 bash scripts/validate_plugin.sh
 bash scripts/tests/run_all.sh
 ```
+
+Zero external runtime dependencies (pure Python 3.9+ standard library + GNU Bash 3.2 compatible helper scripts).
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).

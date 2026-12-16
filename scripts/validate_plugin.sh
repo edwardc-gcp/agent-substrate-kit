@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Validates plugin manifest fields, hook JSON, skill frontmatter, relative links,
-# rule token budget, and shell script syntax.
+# Validates package metadata, plugin manifest, setup.md, skill frontmatter,
+# relative links, rule token budget, bash 3.2 syntax, and Python compilation.
 
 set -euo pipefail
 
@@ -10,8 +10,8 @@ FAIL=0
 pass() { echo "[PASS] $1"; }
 fail() { echo "[FAIL] $1" >&2; FAIL=$((FAIL + 1)); }
 
-# 1. Validate plugin.json schema (strict Antigravity-supported top-level keys)
-if python3 - "${ROOT}/plugin.json" <<'PYEOF'
+# 1. Validate plugin.json schema
+if python3 -B - "${ROOT}/plugin.json" <<'PYEOF'
 import json, sys
 
 ALLOWED_KEYS = {
@@ -44,36 +44,38 @@ else
   fail "plugin.json validation failed"
 fi
 
-# 2. Validate root hooks.json structure & command script existence
-if python3 - "${ROOT}" <<'PYEOF'
-import json, os, sys
+# 2. Validate pyproject.toml & setup.md exist and versions match
+if python3 -B - "${ROOT}" <<'PYEOF'
+import json, os, re, sys
 
 root = sys.argv[1]
-with open(os.path.join(root, "hooks.json"), "r", encoding="utf-8") as fh:
-    hooks = json.load(fh)
+pyproject = os.path.join(root, "pyproject.toml")
+setup_md = os.path.join(root, "setup.md")
+init_py = os.path.join(root, "src", "ate_kit", "__init__.py")
+plugin_json = os.path.join(root, "plugin.json")
 
-if not isinstance(hooks, dict) or not hooks:
-    print("hooks.json must be a non-empty object of named hooks", file=sys.stderr)
-    sys.exit(1)
-
-for name, spec in hooks.items():
-    if "PreToolUse" not in spec:
-        print(f"Hook `{name}` missing PreToolUse", file=sys.stderr)
+for req in (pyproject, setup_md, init_py):
+    if not os.path.isfile(req):
+        print(f"Missing required file: {req}", file=sys.stderr)
         sys.exit(1)
-    for group in spec["PreToolUse"]:
-        if "matcher" not in group or "hooks" not in group:
-            print(f"Hook `{name}` PreToolUse group missing matcher/hooks", file=sys.stderr)
-            sys.exit(1)
-        for h in group["hooks"]:
-            cmd = h.get("command", "")
-            if "./scripts/ate_guard.sh" in cmd and not os.path.isfile(os.path.join(root, "scripts/ate_guard.sh")):
-                print("Referenced script scripts/ate_guard.sh not found", file=sys.stderr)
-                sys.exit(1)
+
+with open(plugin_json, encoding="utf-8") as fh:
+    pver = json.load(fh)["version"]
+with open(pyproject, encoding="utf-8") as fh:
+    ptxt = fh.read()
+with open(init_py, encoding="utf-8") as fh:
+    itxt = fh.read()
+
+m_p = re.search(r'^version\s*=\s*"([^"]+)"', ptxt, re.MULTILINE)
+m_i = re.search(r'^__version__\s*=\s*"([^"]+)"', itxt, re.MULTILINE)
+if not m_p or not m_i or not (pver == m_p.group(1) == m_i.group(1)):
+    print(f"Version mismatch: plugin.json={pver}, pyproject={m_p and m_p.group(1)}, __init__={m_i and m_i.group(1)}", file=sys.stderr)
+    sys.exit(1)
 PYEOF
 then
-  pass "hooks.json valid (Antigravity root named-hook schema)"
+  pass "pyproject.toml, setup.md, and package versions aligned"
 else
-  fail "hooks.json validation failed"
+  fail "Package metadata / version check failed"
 fi
 
 # 3. Validate rules/AGENTS.md exists, has no YAML frontmatter trap, and stays lite (< 1200 bytes)
@@ -91,8 +93,8 @@ else
   fail "rules/AGENTS.md missing"
 fi
 
-# 4. Validate skills frontmatter, line count (< 200 lines), and relative markdown links
-if python3 - "${ROOT}" <<'PYEOF'
+# 4. Validate skills frontmatter, line count (50-200 lines), and relative markdown links
+if python3 -B - "${ROOT}" <<'PYEOF'
 import os, re, sys
 
 root = sys.argv[1]
@@ -103,8 +105,10 @@ for entry in sorted(os.listdir(skills_dir)):
     if os.path.isfile(p):
         skill_files.append((entry, p))
 
-if not skill_files:
-    print("No skills found under skills/", file=sys.stderr)
+expected = {"substrate-workflow", "substrate-adopt", "substrate-ops"}
+found = {f for f, _ in skill_files}
+if found != expected:
+    print(f"Expected skills {sorted(expected)}, found {sorted(found)}", file=sys.stderr)
     sys.exit(1)
 
 for folder, path in skill_files:
@@ -112,10 +116,10 @@ for folder, path in skill_files:
         text = fh.read()
     lines = text.splitlines()
     if len(lines) < 50:
-        print(f"{path}: too short ({len(lines)} lines < 50 minimum cardinality)", file=sys.stderr)
+        print(f"{path}: too short ({len(lines)} lines < 50)", file=sys.stderr)
         sys.exit(1)
     if len(lines) > 200:
-        print(f"{path}: too verbose ({len(lines)} lines > 200 lite limit)", file=sys.stderr)
+        print(f"{path}: too verbose ({len(lines)} lines > 200)", file=sys.stderr)
         sys.exit(1)
     m = re.match(r'^---\n(.*?)\n---\n', text, re.DOTALL)
     if not m:
@@ -129,7 +133,6 @@ for folder, path in skill_files:
     if "description:" not in fm:
         print(f"{path}: missing description in frontmatter", file=sys.stderr)
         sys.exit(1)
-    # Verify relative markdown links resolve on disk
     for target in re.findall(r'\]\(([^)]+)\)', text):
         if target.startswith(("http://", "https://", "#")):
             continue
@@ -139,12 +142,12 @@ for folder, path in skill_files:
             sys.exit(1)
 PYEOF
 then
-  pass "skills/*/SKILL.md valid (frontmatter, 50-200 line budget, all relative links resolved)"
+  pass "skills/*/SKILL.md valid (3 skills, frontmatter, 50-200 line budget, all links resolved)"
 else
   fail "Skill validation failed"
 fi
 
-# 5. Validate bash syntax (including Bash 3.2 heredoc-in-$() regression check) and Python syntax
+# 5. Validate bash syntax (including Bash 3.2 heredoc-in-$() regression check)
 SCRIPT_ERR=0
 for f in "${ROOT}"/scripts/*.sh "${ROOT}"/scripts/tests/*.sh; do
   [ -e "${f}" ] || continue
@@ -153,7 +156,7 @@ for f in "${ROOT}"/scripts/*.sh "${ROOT}"/scripts/tests/*.sh; do
     SCRIPT_ERR=1
   fi
 done
-if python3 - "${ROOT}" <<'PYEOF'
+if python3 -B - "${ROOT}" <<'PYEOF'
 import glob, os, re, sys
 
 root = sys.argv[1]
@@ -162,7 +165,6 @@ for pat in ("scripts/*.sh", "scripts/tests/*.sh"):
     for path in sorted(glob.glob(os.path.join(root, pat))):
         with open(path, "r", encoding="utf-8") as fh:
             text = fh.read()
-        # GNU Bash 3.2 (macOS /bin/bash) fails to parse heredocs (`<<`) inside `$(...)`
         if re.search(r'\$\([^)\n]*<<-?\s*[\'"]?[A-Za-z_]', text):
             bad.append(path)
 if bad:
@@ -179,11 +181,11 @@ if [ "${SCRIPT_ERR}" -eq 0 ]; then
   pass "All shell scripts pass bash -n syntax check"
 fi
 
-# 6. Validate all standalone Python helpers (in-memory compile so no __pycache__ is created)
+# 6. Validate all Python modules (in-memory compile so no __pycache__ is created)
 PY_ERR=0
-for pf in "${ROOT}"/scripts/*.py "${ROOT}"/scripts/guard/*.py "${ROOT}"/scripts/tests/*.py; do
+for pf in "${ROOT}"/src/ate_kit/*.py "${ROOT}"/scripts/*.py "${ROOT}"/scripts/tests/*.py; do
   [ -e "${pf}" ] || continue
-  if ! python3 - "${pf}" <<'PYEOF'
+  if ! python3 -B - "${pf}" <<'PYEOF'
 import sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     compile(fh.read(), sys.argv[1], "exec")
@@ -194,11 +196,11 @@ PYEOF
   fi
 done
 if [ "${PY_ERR}" -eq 0 ]; then
-  pass "All Python helper scripts compile cleanly"
+  pass "All Python package and helper modules compile cleanly"
 fi
 
 if [ "${FAIL}" -gt 0 ]; then
-  echo "Plugin validation FAILED (${FAIL} issue(s))." >&2
+  echo "Validation FAILED (${FAIL} issue(s))." >&2
   exit 1
 fi
-echo "Plugin validation PASSED."
+echo "Validation PASSED."

@@ -26,6 +26,7 @@ Running a standard container or agent framework (ADK, LangGraph, custom HTTP ser
 
 When a Worker Pod is drained, rolled, or scaled down, `ateworker` forwards `SIGTERM` **only to the main process (PID 1)** of each container and gives the Actor 30 minutes to suspend before `SIGKILL`:
 - PID 1 **must NOT exit** on `SIGTERM` (an exited process cannot be suspended and loses unsaved state immediately).
+  - **Python / FastAPI (`uvicorn >= 0.29`, including `0.55.0`):** `uvicorn.Server.install_signal_handlers` was removed; `capture_signals()` routes `SIGTERM` directly to `Server.handle_exit(self, sig, frame)`. Subclass `uvicorn.Server` and override `handle_exit`: when `sig == signal.SIGTERM`, record/expose `eviction_pending` and `return` without setting `self.should_exit = True` (delegate `SIGINT` to `super().handle_exit(sig, frame)` for local runs).
 - Because the sandbox holds no Substrate control-plane credentials, PID 1 should catch `SIGTERM`, flush buffers to `durableDir`, and expose/emit a drain signal to the external harness/gateway so the harness calls `SuspendActor` with **`DURABILITY_MODE_SYNCHRONOUS`** (`--mode=sync`).
 - Do not rely on asynchronous suspend during eviction: async suspend buffers locally for `--snapshot-upload-delay` (default 5m) and is lost if the node disappears before upload completes.
 

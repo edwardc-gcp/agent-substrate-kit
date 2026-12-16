@@ -1,103 +1,96 @@
 ---
 name: substrate-adopt
 description: >-
-  Onboards, migrates, and validates stateful AI agents (ADK, LangGraph, Go, Python, coding sandboxes)
-  onto CNCF Agent Substrate (v1.1.x / v1.0.x) across Kind, GKE, EKS, AKS, or generic Kubernetes clusters.
-  Use when checking cluster readiness, creating WorkerPools/ActorTemplates/EgressPolicies, refactoring
-  existing agent code for Agent Substrate contracts (Zero-Secrets Egress, durableDir, SIGTERM), or
-  validating ate.dev/v1 manifests. Don't use for Day 2 upgrades, crash recovery, or incident triage
-  (use substrate-ops), or for GKE Agent Sandbox (SandboxTemplate/SandboxClaim).
-compatibility: Requires bash, python3 (validator), and kubectl (with kubectl-ate plugin). Helper scripts never require gcloud.
+  Onboards, refactors, and validates stateful AI agents (ADK, FastAPI, LangGraph,
+  Go, Python, coding sandboxes) onto CNCF Agent Substrate (`v1.1.x`) using `ate-kit`
+  across GKE, EKS, AKS, or Kind. Use when running preflight checks, implementing
+  Zero-Secrets Egress, durableDir, eviction-safe SIGTERM (`uvicorn` `handle_exit`),
+  or idle-suspend gateways, or authoring/validating `ate.dev/v1` manifests.
+  Don't use for Day 2 upgrades or incident triage (use `substrate-ops`).
+compatibility: Requires `ate-kit`, `kubectl`, and `kubectl-ate`.
 ---
 
 # Agent Substrate Onboarding & Adoption (`substrate-adopt`)
 
-Equip an existing or greenfield stateful AI agent to run cleanly on **Agent Substrate (`v1.1.x`, with `v1.0.x` notes)**.
-
-## Path Resolution
-
-Helper scripts and reference sheets live at the plugin root (two directories above this `SKILL.md`). Replace `<plugin-dir>` with that absolute path in every command — each shell call starts in a fresh subshell.
+Equip an existing or greenfield stateful AI agent to run cleanly on **CNCF Agent Substrate (`v1.1.x`)** using **`ate-kit`**.
 
 ---
 
-## Phase 0: Cluster & Environment Preflight (`ate_preflight.sh`)
+## Phase 0: Cluster Preflight (`ate-kit preflight`)
 
-Before creating resources or installing Agent Substrate, run the cloud-agnostic preflight check:
+Before creating resources or deploying workloads, run:
 
 ```bash
-bash "<plugin-dir>/scripts/ate_preflight.sh"
+ate-kit preflight
 ```
 
-The script verifies real API-server reachability (`serverVersion`, never `clientVersion`), auto-detects the cluster provider (`gke`, `kind`, `eks`, `aks`, or `generic`/bare-metal), and checks:
-- `kubectl` and `kubectl ate --version` availability
-- Kubernetes version (`>= 1.37` recommended; `1.36` requires beta `PodCertificateRequest` & `ClusterTrustBundle` enabled; `<= 1.35` is unsupported)
-- Both `podcertificaterequests` and `clustertrustbundles` APIs (`kubectl api-resources --api-group=certificates.k8s.io`)
-- `ate-system` Pod health and `ate.dev/v1` CRD registration (`workerpools`, `sandboxconfigs`)
-- **Worker-eligible** node compatibility (excluding `ate.dev/workloadType=ate-postgres|ate-system-infra` system pools, which are exempt from `e2-*` and GKE Sandbox Worker restrictions per GKE docs)
+`ate-kit preflight` auto-detects the cluster provider (`gke`, `kind`, `eks`, `aks`, `generic`) and verifies real `serverVersion >= 1.37`, `PodCertificateRequest` & `ClusterTrustBundle` APIs, `workerpools.ate.dev` CRDs, `ate-system` Pod health, and uniform x86/amd64 Worker nodes (exempting `ate-postgres` / `ate-system-infra` pools).
 
-If creating a new cluster or Worker node pool on **GKE**, read [provider_gke.md](../../references/provider_gke.md) first. For local `kind` or `ate-setup` settings, fetch the exact page listed in [ate_docs_map.md](../../references/ate_docs_map.md).
+For GKE cluster creation and sizing details, read [provider_gke.md](../../references/provider_gke.md).
 
 ---
 
-## Phase 1: "Substratize" Agent Code (Runtime Contracts)
+## Phase 1: Refactor Agent Code for the 6 Runtime Contracts
 
-When migrating an existing agent (Python ADK, FastAPI, LangGraph, Go, or CLI wrapper) onto Agent Substrate, read [agent_contracts.md](../../references/agent_contracts.md) and audit the codebase against these 6 invariants:
+Read [agent_contracts.md](../../references/agent_contracts.md) and enforce all six invariants when authoring or upgrading agent code:
 
-1. **Zero-Secrets Egress:** Sandboxes block `169.254.169.254` and outbound traffic by default (`NXDOMAIN`). Never place API keys or tokens in `ActorTemplate` `env` (they persist inside snapshots). Pass placeholder credentials in SDKs (e.g. `Credentials(token="placeholder-injected-by-atenet-egress")`) so `atenet-egress` injects real tokens out of band, or route LLM calls through an always-on gateway.
-2. **MITM Trust Bundle:** When `EgressPolicy` uses `replaceHeaders` on HTTPS, mount `systemInfo` (`egress-mitm.ate.dev` + `system-roots.ate.dev`) and export `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` (Python) or `NODE_EXTRA_CA_CERTS` (Node.js).
-3. **State Boundaries (`durableDir` vs RAM vs `/tmp`):** Keep user artifacts, cloned repos, and durable files inside `durableDir` (survives `MEMORY`, `ROOTFS`, and `v1 → v2` `VOLUMES` upgrades). Treat RAM as warm cache and keep large files out of `/tmp` (`tmpfs`, capped at half actor RAM).
-4. **Eviction-Safe `SIGTERM` Handler:** `ateworker` forwards `SIGTERM` only to container PID 1 and gives 30 minutes to suspend before `SIGKILL`. PID 1 must **not exit** on `SIGTERM`; instead flush durable state and notify the external harness/gateway to invoke `SuspendActor` with `DURABILITY_MODE_SYNCHRONOUS` (`--mode=sync`).
-5. **Golden Snapshot Determinism:** Values computed before `wakeupProbe` passes (UUIDs, PRNG seeds, boot tokens) are cloned identically into every Actor. Initialize per-tenant identifiers lazily on the first request.
-6. **Reconnect & Clock-Jump Resilience:** Open TCP/DB/MCP sockets drop on suspend, and wall-clock time jumps forward on resume. Reconnect lazily and avoid relying solely on wall-clock deltas across suspend boundaries.
+1. **Zero-Secrets Egress:** Sandboxes block `169.254.169.254` and all unlisted DNS (`NXDOMAIN`). Never place API keys or tokens in `ActorTemplate` `env` (they persist inside snapshots). Pass placeholder credentials in SDKs (e.g. `Credentials(token="placeholder-injected-by-atenet-egress")`) so `atenet-egress` injects real tokens out of band via `ate-secret://`.
+2. **MITM Trust Bundle:** When `EgressPolicy` injects HTTPS headers (`replaceHeaders`), mount `systemInfo` (`egress-mitm.ate.dev` + `system-roots.ate.dev`) and export `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` (Python) or `NODE_EXTRA_CA_CERTS` (Node.js).
+3. **State Boundaries (`durableDir` vs RAM vs `/tmp`):** Store user files, repos, and patches inside `durableDir` (e.g. `/workspace`) so they survive `MEMORY`, `ROOTFS`, and `v1 -> v2` `VOLUMES` upgrades. Keep large files out of `/tmp` (`tmpfs`, capped at half actor RAM).
+4. **Eviction-Safe `SIGTERM` Handler (30-Minute Window):** `ateworker` forwards `SIGTERM` only to container PID 1 and waits up to 30 minutes for synchronous suspend. **PID 1 must NOT exit on `SIGTERM`.**
+   - **Python / FastAPI (`uvicorn >= 0.29`, including `0.55.0`):** `Server.install_signal_handlers` was removed! Subclass `uvicorn.Server` and override **`handle_exit(self, sig, frame)`**:
+     ```python
+     class SubstrateServer(uvicorn.Server):
+       def handle_exit(self, sig: int, frame) -> None:
+         if sig == signal.SIGTERM:
+           mark_eviction_pending()  # set flag, flush state, log JSON
+           return                   # keep PID 1 alive for sync suspend
+         super().handle_exit(sig, frame)
+     ```
+   - Never rely on default `CMD ["uvicorn", "app:app", ...]` — it exits immediately on `SIGTERM` and crashes the Actor during node drain or pod eviction.
+5. **Golden Snapshot Determinism:** Values computed before `wakeupProbe` passes are cloned identically into every Actor. Initialize per-tenant IDs lazily on first request, and filter `__pycache__`/`.pyc` when reporting workspace files.
+6. **Application-Owned Idle Suspend + Request Parking:** Agent Substrate never auto-suspends idle Actors. Pair an external gateway/harness that suspends idle Actors after `IDLE_AFTER` seconds (e.g. `2s` on a single-slot pool, leaving comfortable headroom inside `atenet-router`'s default `5s` parked-request budget) and immediately calls `kubectl ate suspend actor --mode=sync` whenever `GET /state` reports `eviction_pending: true`.
 
 ---
 
-## Phase 2: Author & Validate `ate.dev/v1` Manifests
+## Phase 2: Author & Validate `ate.dev/v1` Manifests (`ate-kit validate`)
 
-Consult [cli_and_state_cheatsheet.md](../../references/cli_and_state_cheatsheet.md) to avoid obsolete pre-1.0 fields (`v1alpha1`, `readyz`, `snapshotsConfig`, inline `sandboxConfig` in templates).
+Consult [cli_and_state_cheatsheet.md](../../references/cli_and_state_cheatsheet.md) to avoid obsolete pre-1.0 fields (`v1alpha1`, `readyz`, `snapshotsConfig`, inline `sandboxConfig`).
 
 Key manifest rules:
-- **Pin container images by `@sha256:` digest** in `ActorTemplate` so Golden Snapshots stay reproducible.
-- **Label in-cluster client namespaces** with `ate.dev/api-access=true` if Pods inside the cluster call `api.ate-system:443`.
-- **Match `WorkerPool` labels** via `workerSelector` on `ActorTemplate`; keep all Worker nodes behind one `ActorTemplate` on uniform CPU microarchitecture.
-- **Do not set `snapshotConfig.storageLocation`** unless the cluster explicitly enables the `PerTemplateSnapshotLocation` preview gate; omit it to inherit `--snapshot-location`.
+- **Pin container images by `@sha256:` digest** in `ActorTemplate` (never `:latest`).
+- **Keep `volumes` and `volumeMounts` identical** across `v1` and `v2` `ActorTemplate` revisions (`UpdateActor` rejects mismatches).
+- **Match `WorkerPool` labels** via `workerSelector` and keep Worker nodes on uniform x86 CPU microarchitecture (never `e2-*`, never GKE Sandbox, never Spot VMs).
 
-Before applying **any** YAML or JSON manifest, run the offline static validator:
+Validate every manifest before applying:
 
 ```bash
-bash "<plugin-dir>/scripts/ate_validate.sh" <path-to-manifest-or-dir>
+ate-kit validate manifests/
+# When authoring a v2 ActorTemplate, verify volume parity against v1:
+ate-kit validate manifests/actor-template-v2.yaml --compare-volumes manifests/actor-template-v1.yaml
 ```
 
-Fix every `[ERROR]` (and review `[WARN]` items) before calling `kubectl apply` or `kubectl ate create`.
+Fix every `[ERROR]` and review `[WARN]` items before deploying.
 
 ---
 
-## Phase 3: Deploy & Verify End-to-End
+## Phase 3: Deploy & Verify
 
-1. Apply infrastructure CRDs with `kubectl` (`WorkerPool`, optional `SandboxConfig`), and verify `WORKER_STATE_ACTIVE`:
-   ```bash
-   kubectl apply -f workerpool.yaml
-   kubectl ate get workers
-   ```
-2. Create tenant resources with `kubectl ate` (`Atespace`, `ActorTemplate`, `Actor`, `EgressPolicy`):
+1. Apply infrastructure CRDs (`kubectl apply -f workerpool.yaml`) and confirm `kubectl ate get workers` shows `WORKER_STATE_ACTIVE`.
+2. Create tenant resources:
    ```bash
    kubectl ate create atespace <atespace>
    kubectl ate create actor-template -f actor-template.yaml
-   ```
-3. **Wait for Golden Snapshot readiness** before creating Actors (confirm `GOLDEN TAG` is populated and `ERROR` is empty):
-   ```bash
-   kubectl ate get actor-template <template> -a <atespace>
-   ```
-4. Create an Actor (starts in `ACTOR_STATE_SUSPENDED` at 0 compute), attach least-privilege `EgressPolicy`, and verify wake-up + suspend/resume:
-   ```bash
+   kubectl ate get actor-template <template> -a <atespace>   # wait for GOLDEN TAG
    kubectl ate create actor <actor> --template=<template> -a <atespace>
-   kubectl ate create egress-policy <actor> -a <atespace> -f egress-policy.yaml
-   kubectl ate proxy actor <actor> 8000:80 -a <atespace>
    ```
-5. Verify zero ambient credentials inside the sandbox and confirm `kubectl ate suspend actor <actor> -a <atespace> --mode=sync` frees the Worker slot cleanly.
+3. Attach least-privilege egress via `ate-kit egress allow` (handles empty-policy creation cleanly):
+   ```bash
+   ate-kit egress allow <actor> -a <atespace> \
+     --host aiplatform.googleapis.com --port 443 \
+     --replace-header "Authorization:Bearer :ate-secret://k8s.io/default/agent-secrets/vertex-creds/token" \
+     --wait
+   ```
+4. Open a proxy (`kubectl ate proxy actor <actor> 8101:80 -a <atespace>`), verify `/state` and `/chat`, and confirm `kubectl ate suspend actor <actor> -a <atespace> --mode=sync` frees the Worker slot cleanly.
 
----
-
-## Need Deeper Upstream Detail?
-
-For exact `ate-setup` flags, BYO PostgreSQL, CSI external volumes, or `microvm` vs `gvisor` limits, look up the matching raw Markdown page in [ate_docs_map.md](../../references/ate_docs_map.md).
+For deeper upstream flags, run `ate-kit docs` or consult [ate_docs_map.md](../../references/ate_docs_map.md).

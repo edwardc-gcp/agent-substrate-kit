@@ -233,8 +233,8 @@ else
     echo "- **[ACTION REQUIRED] Actor is CRASHED:** \`resume\` will be rejected. Run:"
     echo "  \`kubectl ate revert actor ${ACTOR} -a ${ATESPACE}\`"
   fi
-  if [ "${EGRESS_RC}" -ne 0 ] && grep -qiE 'not[[:space:]]*found|NotFound|no egress' <<<"${EGRESS_OUT}"; then
-    echo "- **[EGRESS WARNING] No EgressPolicy attached:** All outbound traffic is blocked (\`NXDOMAIN\`). Attach a least-privilege policy with \`kubectl ate create egress-policy ${ACTOR} -a ${ATESPACE} -f policy.yaml\`."
+  if [ -z "${EGRESS_OUT//[$' \t\r\n']}" ] || grep -qiE 'not[[:space:]]*found|NotFound|has no egress policy|no egress' <<<"${EGRESS_OUT} ${EGRESS_ERR}"; then
+    echo "- **[EGRESS WARNING] No EgressPolicy attached:** All outbound traffic is blocked (\`NXDOMAIN\`). Attach a least-privilege policy with \`ate-kit egress allow ${ACTOR} -a ${ATESPACE} --host <hostname>\` or \`kubectl ate create egress-policy ${ACTOR} -a ${ATESPACE} -f policy.yaml\`."
   fi
   echo "- **Trace a wake-up end-to-end:** \`kubectl ate --trace resume actor ${ACTOR} -a ${ATESPACE}\`"
 fi

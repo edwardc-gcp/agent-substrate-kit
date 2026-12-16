@@ -1,12 +1,13 @@
 {
   "name": "agent-substrate-kit",
   "displayName": "Agent Substrate Kit",
-  "version": "0.1.0",
-  "description": "Onboarding, Day 2 operations, cross-plane triage, and deterministic safety guardrails for CNCF Agent Substrate (kubectl ate) across Kubernetes and GKE.",
+  "version": "0.2.0",
+  "description": "The CLI (ate-kit) and skills that turn any coding agent into an expert at adopting, upgrading, hardening, and triaging CNCF Agent Substrate (ate.dev) across Kubernetes and GKE.",
   "category": "deployment",
   "keywords": [
     "agent-substrate",
     "ate",
+    "ate-kit",
     "kubectl-ate",
     "gke",
     "kubernetes",
@@ -23,8 +24,8 @@
   "homepage": "https://github.com/edwardc-gcp/agent-substrate-kit",
   "repository": "https://github.com/edwardc-gcp/agent-substrate-kit",
   "suggestedPrompts": [
-    "Run an Agent Substrate preflight check on my current Kubernetes cluster and report readiness.",
-    "Audit my agent code and manifests for Agent Substrate v1.0 contracts and validate them.",
-    "Diagnose why my Agent Substrate actor is crashing or failing requests across Kubernetes, Substrate, and logs."
+    "Run ate-kit preflight on my current Kubernetes cluster and report Agent Substrate readiness.",
+    "Refactor my stateful agent for Agent Substrate contracts (Zero-Secrets Egress, durableDir, SIGTERM handle_exit) and upgrade my Actor with ate-kit upgrade.",
+    "Diagnose why my Agent Substrate actor is crashing or failing requests using ate-kit triage and fix every root cause."
   ]
 }

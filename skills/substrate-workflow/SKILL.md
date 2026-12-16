@@ -1,0 +1,72 @@
+---
+name: substrate-workflow
+description: >-
+  Entry-point workflow router for CNCF Agent Substrate (`ate.dev`) using `ate-kit`.
+  Use immediately after `ate-kit setup` or whenever a user wants to adopt, deploy,
+  upgrade, harden, triage, or tear down stateful AI agents on Agent Substrate
+  across GKE, EKS, AKS, or Kind. Routes to `substrate-adopt` or `substrate-ops`
+  and enforces deterministic `ate-kit` CLI execution plus human approval gates.
+compatibility: Requires `ate-kit`, `kubectl`, and `kubectl-ate`.
+---
+
+# Agent Substrate Workflow (`substrate-workflow`)
+
+Turn high-level engineering intent into safe, verifiable **CNCF Agent Substrate (`ate.dev`, `v1.1.x`)** operations using the **`ate-kit`** CLI.
+
+## 1. Core Operating Principles
+
+1. **Prefer `ate-kit` over ad-hoc multi-step bash:** Use `ate-kit preflight`, `validate`, `upgrade`, `egress`, `access`, `triage`, and `teardown` so state-machine ordering, optimistic concurrency (`metadata.uid`/`version`), and empty-policy edge cases are handled deterministically.
+2. **Respect the two control planes:** Kubernetes CRDs (`WorkerPool`, `SandboxConfig` in `ate.dev/v1`) are managed with `kubectl`; tenant runtime records (`Atespace`, `ActorTemplate`, `Actor`, `Tag`, `Worker`, `EgressPolicy`, `AccessPolicy`) live in PostgreSQL and are managed with `kubectl ate` / `ate-kit`. Never confuse Agent Substrate with GKE Agent Sandbox (`SandboxTemplate`/`SandboxClaim`).
+3. **Require explicit user approval before destructive actions:**
+   - Before running `kubectl delete pod` on a Worker Pod hosting active Actors (triggers `ACTOR_STATE_CRASHED`), ask the user to confirm.
+   - Before running `kubectl ate revert actor` (discards unsaved live RAM), confirm the Actor is `CRASHED` or ask the user.
+   - Before running `ate-kit teardown --yes` or deleting `ate-system` / a GKE cluster, preview with `--dry-run` first and wait for confirmation. Never delete a cluster before `ate-system` and its 500 GiB `data-postgres-0` PV are removed.
+4. **Always finish with an objective verification gate:** Confirm live behavior (`curl /state`, `curl /probe`, `kubectl ate get actors`, `ate-kit preflight`, or zero orphaned disks) rather than stopping after a command returns exit 0.
+
+---
+
+## 2. Route the User's Request
+
+Read the matching sibling skill (`SKILL.md` in the same skills root) before taking action:
+
+| User Intent | Read Skill | Primary `ate-kit` Commands |
+| :--- | :--- | :--- |
+| Check cluster readiness, onboard/refactor an agent (`Zero-Secrets`, `durableDir`, `SIGTERM handle_exit`, `idle_gateway`), author/validate `ate.dev/v1` manifests | **`substrate-adopt`** | `ate-kit preflight`, `ate-kit validate` |
+| Upgrade `v1 -> v2` without losing `/workspace`, clone Tags, recover `ACTOR_STATE_CRASHED`, enforce OpenFGA `AccessPolicy` (`--token-file`), update `EgressPolicy` live, cross-pod trace/triage, safe cluster teardown | **`substrate-ops`** | `ate-kit upgrade`, `ate-kit access bind`, `ate-kit egress allow`, `ate-kit triage`, `ate-kit teardown` |
+
+---
+
+## 3. Quick Command Cheatsheet
+
+```bash
+# 1. Verify Kubernetes >=1.37, CRDs, uniform x86 nodes, and ate-system
+ate-kit preflight
+
+# 2. Validate manifests (and v1/v2 volume parity before upgrades)
+ate-kit validate manifests/actor-template-v2.yaml --compare-volumes manifests/actor-template-v1.yaml
+
+# 3. Capacity-safe v1 -> v2 upgrade (suspends first, tags rollback, waits for Golden Snapshot, resumes with --trace)
+ate-kit upgrade dev-alice -a triage-lab --to-template triage-bot-v2 --template-file v2.yaml --tag pre-v2-upgrade
+
+# 4. Least-privilege OpenFGA AccessPolicy + scoped token (--audience api.ate-system.svc)
+ate-kit access bind -a triage-lab --sa triage-lab:triage-viewer --role viewer --create-sa --token-out /tmp/viewer.token
+
+# 5. Live EgressPolicy update without restarting Actor (handles exit-0 empty trap + 15s TTL wait)
+ate-kit egress allow dev-alice -a triage-lab --host api.github.com --port 443 --wait
+
+# 6. Cross-plane incident RCA (Substrate + K8s + EgressPolicy + Worker capacity + Cloud Logging filter)
+ate-kit triage dev-carol -a triage-lab --worker-ns triage-lab
+
+# 7. Safe ordered teardown (preview first; waits for data-postgres-0 PV before cluster delete)
+ate-kit teardown -a triage-lab --full-cluster --cluster substrate-lab --location us-central1-a --project "$PROJECT_ID" --dry-run
+```
+
+---
+
+## 4. Reference Sheets
+
+Consult these bundled references when deeper specifics are needed:
+- [agent_contracts.md](../../references/agent_contracts.md) — 6 runtime invariants (including `uvicorn >= 0.29 / 0.55` `handle_exit` for `SIGTERM`).
+- [cli_and_state_cheatsheet.md](../../references/cli_and_state_cheatsheet.md) — `v1.1.x` schema rules, state machine, and CLI pitfalls.
+- [provider_gke.md](../../references/provider_gke.md) — GKE 1.37+ uniform x86 sizing and Cloud Logging filters.
+- [ate_docs_map.md](../../references/ate_docs_map.md) — Raw Markdown URLs on `ate.dev` (also printable via `ate-kit docs`).

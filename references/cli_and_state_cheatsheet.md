@@ -42,7 +42,7 @@ create actor ──► ACTOR_STATE_SUSPENDED (0 compute, points at Golden Snapsh
                  ACTOR_STATE_SUSPENDED (rolls back to last external durable snapshot)
 ```
 
-- **Upgrading an Actor (`v1 → v2`):** `ActorTemplate` is immutable. Suspend the Actor first, then run `kubectl ate update actor <name> --template=<new-tmpl> -a <atespace>`. The new template must declare the same volumes and volume mounts. On next wake, fidelity automatically downgrades from `SNAPSHOT_FIDELITY_MEMORY` to `SNAPSHOT_FIDELITY_VOLUMES` (fresh process on `v2` image; `durableDir` preserved).
+- **Upgrading an Actor (`v1 → v2`):** `ActorTemplate` is immutable. On constrained or 1-slot WorkerPools, **suspend the Actor (`--mode=sync`) and capture a rollback Tag BEFORE creating `v2`** so the temporary Golden Snapshot Actor has a free Worker slot. The new template must declare the exact same `volumes` and `volumeMounts`. Then run `kubectl ate update actor <name> --template=<new-tmpl> -a <atespace>` (or use `ate-kit upgrade`, which enforces this entire sequence automatically). On next wake, fidelity automatically downgrades from `SNAPSHOT_FIDELITY_MEMORY` to `SNAPSHOT_FIDELITY_VOLUMES` (fresh process on `v2` image; `durableDir` preserved).
 - **Tags & Deletion Hazard:** `kubectl ate create tag <tag> -a <atespace> --actor <actor> [--scope published]` copies the suspended Actor's external snapshot. Never delete a `Tag` while Actors created from it have not yet been suspended (they become unrecoverable).
 
 ## 4. Essential `kubectl ate` Commands
@@ -64,14 +64,18 @@ kubectl ate resume actor <name> -a <atespace> [--trace]
 kubectl ate revert actor <name> -a <atespace>
 kubectl ate update actor <name> --template=<tmpl-v2> -a <atespace>
 
-# Proxy & cross-worker logs
+# Proxy & cross-worker logs (`kubectl ate logs actor` has NO `--tail` flag; pipe to `tail`)
 kubectl ate proxy actor <name> 8000:80 -a <atespace>
-kubectl ate logs actor <name> -a <atespace> -f [--source=containers|lifecycle]
+kubectl ate logs actor <name> -a <atespace> [-f] [--source=containers|lifecycle]
 
-# Egress & Access Policies (dump -o yaml before update to preserve uid/version)
+# Egress & Access Policies
+# NOTE: `kubectl ate get egress-policy` exits 0 even when NO policy exists!
+# Prefer `ate-kit egress allow` / `ate-kit access bind`, or check `.rules | length > 0`
+# and allow up to 15s (5s DNS relay + 10s egress cache TTL) after live updates.
 kubectl ate get egress-policy <actor> -a <atespace> -o yaml > policy.yaml
 kubectl ate update egress-policy <actor> -a <atespace> -f policy.yaml
-kubectl ate --token-file <file> create access-policy -a <atespace> -f access.yaml
+kubectl create token <sa> -n <ns> --audience api.ate-system.svc --duration=2h > user.token
+kubectl ate --token-file <admin.token> create access-policy -a <atespace> -f access.yaml
 ```
 
 ## 5. Control-Plane 4-Stage Rolling Upgrade Order

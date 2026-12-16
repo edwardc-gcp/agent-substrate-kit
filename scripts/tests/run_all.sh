@@ -5,11 +5,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 bash "${DIR}/../validate_plugin.sh"
 echo ""
-bash "${DIR}/test_guard.sh"
-echo ""
-python3 "${DIR}/test_guard_matrix.py"
-echo ""
-python3 "${DIR}/test_guard_combinatorial.py"
+python3 -B -W error "${DIR}/test_ate_kit_cli.py" -v
 echo ""
 bash "${DIR}/test_preflight.sh"
 echo ""

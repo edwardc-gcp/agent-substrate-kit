@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-substrate-kit"
+version = "0.2.0"
+description = "The CLI and skills that turn any coding agent into an expert at adopting, operating, hardening, and triaging CNCF Agent Substrate (ate.dev) across Kubernetes and GKE."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.9"
+authors = [{name = "Edward Chuang"}]
+keywords = [
+  "agent-substrate",
+  "ate",
+  "kubectl-ate",
+  "kubernetes",
+  "gke",
+  "coding-agent",
+  "adk",
+  "gvisor",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/edwardc-gcp/agent-substrate-kit"
+Repository = "https://github.com/edwardc-gcp/agent-substrate-kit"
+Issues = "https://github.com/edwardc-gcp/agent-substrate-kit/issues"
+
+[project.scripts]
+ate-kit = "ate_kit.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ate_kit"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "ate_kit/_bundled/skills"
+"references" = "ate_kit/_bundled/references"
+"scripts/ate_preflight.sh" = "ate_kit/_bundled/scripts/ate_preflight.sh"
+"scripts/ate_triage.sh" = "ate_kit/_bundled/scripts/ate_triage.sh"
+"scripts/ate_validate.py" = "ate_kit/_bundled/scripts/ate_validate.py"
+"scripts/ate_validate.sh" = "ate_kit/_bundled/scripts/ate_validate.sh"

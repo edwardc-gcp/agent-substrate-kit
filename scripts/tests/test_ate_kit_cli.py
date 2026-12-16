@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -81,6 +82,25 @@ def run_cli(argv):
   with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
     rc = cli.main(argv)
   return rc, out.getvalue(), err.getvalue()
+
+
+class ZeroInstallLauncherTests(unittest.TestCase):
+  def test_scripts_ate_kit_runs_without_pip_or_uv_install(self):
+    launcher = ROOT / "scripts" / "ate-kit"
+    self.assertTrue(launcher.is_file())
+    self.assertTrue(os.access(launcher, os.X_OK), "scripts/ate-kit must be executable")
+    res = subprocess.run(
+        [str(launcher), "--version"],
+        capture_output=True, text=True, check=False,
+    )
+    self.assertEqual(res.returncode, 0, msg=res.stderr)
+    self.assertIn("ate-kit 0.2.1", res.stdout)
+    res_docs = subprocess.run(
+        [str(launcher), "docs"],
+        capture_output=True, text=True, check=False,
+    )
+    self.assertEqual(res_docs.returncode, 0, msg=res_docs.stderr)
+    self.assertIn("https://ate.dev/llms.txt", res_docs.stdout)
 
 
 class SetupCommandTests(unittest.TestCase):

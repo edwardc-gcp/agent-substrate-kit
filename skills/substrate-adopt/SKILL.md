@@ -12,7 +12,7 @@ compatibility: Requires `ate-kit`, `kubectl`, and `kubectl-ate`.
 
 # Agent Substrate Onboarding & Adoption (`substrate-adopt`)
 
-Equip an existing or greenfield stateful AI agent to run cleanly on **CNCF Agent Substrate (`v1.1.x`)** using **`ate-kit`**.
+Equip an existing or greenfield stateful AI agent to run cleanly on **CNCF Agent Substrate (`v1.1.x`)** using **`ate-kit`** (or `"<plugin-dir>/scripts/ate-kit"` when installed via `agy plugin install`).
 
 ---
 

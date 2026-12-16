@@ -24,17 +24,25 @@ Base coding models have zero built-in knowledge of CNCF Agent Substrate (`kubect
 
 **Prerequisites:** Python 3.9+, `kubectl`, `kubectl-ate`, and optionally [`uv`](https://docs.astral.sh/uv/getting-started/installation/).
 
-### Option 1: Hand `setup.md` to your coding agent (recommended)
+### Option 1: Native Antigravity CLI (`agy`) plugin install (zero `uv`/`pip` needed)
 
-Paste this prompt into Antigravity CLI (`agy`), Claude Code, or Codex:
+```bash
+agy plugin install https://github.com/edwardc-gcp/agent-substrate-kit.git
+```
+
+This immediately loads all 3 skills (`substrate-workflow`, `substrate-adopt`, `substrate-ops`), `rules/AGENTS.md`, and the zero-install `scripts/ate-kit` launcher inside `agy`.
+
+### Option 2: Hand `setup.md` to any coding agent (`agy`, Claude Code, or Codex)
+
+Paste this prompt into your coding agent:
 
 ```text
 Follow https://raw.githubusercontent.com/edwardc-gcp/agent-substrate-kit/main/setup.md
 ```
 
-Your coding agent will explain what setup installs, offer `--dry-run` or `--workspace`, install `ate-kit` + skills, and immediately load `substrate-workflow/SKILL.md`.
+Your coding agent will explain what setup installs, offer `--dry-run` or `--workspace`, install `ate-kit` on `PATH` plus all 3 skills, and immediately load `substrate-workflow/SKILL.md`.
 
-### Option 2: Install directly from your terminal
+### Option 3: Install `ate-kit` directly in your terminal
 
 ```bash
 uv tool install --force git+https://github.com/edwardc-gcp/agent-substrate-kit.git
@@ -42,7 +50,7 @@ ate-kit setup
 ```
 
 <details>
-<summary>Alternative: one-shot via uvx, pip, or Antigravity plugin install</summary>
+<summary>Alternative: one-shot via uvx or pip</summary>
 
 ```bash
 # One-shot via uvx
@@ -51,9 +59,6 @@ uvx --from git+https://github.com/edwardc-gcp/agent-substrate-kit.git ate-kit se
 # Standard pip
 pip install --user git+https://github.com/edwardc-gcp/agent-substrate-kit.git
 ate-kit setup
-
-# Antigravity CLI plugin install
-agy plugin install https://github.com/edwardc-gcp/agent-substrate-kit.git
 ```
 
 </details>

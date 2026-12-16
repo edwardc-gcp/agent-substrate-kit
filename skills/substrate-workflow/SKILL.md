@@ -13,7 +13,9 @@ compatibility: Requires `ate-kit`, `kubectl`, and `kubectl-ate`.
 
 Turn high-level engineering intent into safe, verifiable **CNCF Agent Substrate (`ate.dev`, `v1.1.x`)** operations using the **`ate-kit`** CLI.
 
-## 1. Core Operating Principles
+## 1. Resolving `ate-kit` & Core Operating Principles
+
+- **How to invoke `ate-kit`:** If `ate-kit` is on `PATH`, call `ate-kit <subcommand>`. When installed via `agy plugin install` (without `uv`/`pip`), run the bundled zero-dependency launcher two directories above this `SKILL.md`: `"<plugin-dir>/scripts/ate-kit" <subcommand>`.
 
 1. **Prefer `ate-kit` over ad-hoc multi-step bash:** Use `ate-kit preflight`, `validate`, `upgrade`, `egress`, `access`, `triage`, and `teardown` so state-machine ordering, optimistic concurrency (`metadata.uid`/`version`), and empty-policy edge cases are handled deterministically.
 2. **Respect the two control planes:** Kubernetes CRDs (`WorkerPool`, `SandboxConfig` in `ate.dev/v1`) are managed with `kubectl`; tenant runtime records (`Atespace`, `ActorTemplate`, `Actor`, `Tag`, `Worker`, `EgressPolicy`, `AccessPolicy`) live in PostgreSQL and are managed with `kubectl ate` / `ate-kit`. Never confuse Agent Substrate with GKE Agent Sandbox (`SandboxTemplate`/`SandboxClaim`).

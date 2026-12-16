@@ -13,7 +13,7 @@ compatibility: Requires `ate-kit`, `kubectl`, and `kubectl-ate`.
 
 # Agent Substrate Day 2 Operations & Triage (`substrate-ops`)
 
-Drive production Agent Substrate lifecycle operations safely through **`ate-kit`**, verifying every state transition across both Kubernetes (`kubectl`) and the Substrate control plane (`kubectl ate`).
+Drive production Agent Substrate lifecycle operations safely through **`ate-kit`** (or `"<plugin-dir>/scripts/ate-kit"` when installed via `agy plugin install`), verifying every state transition across both Kubernetes (`kubectl`) and the Substrate control plane (`kubectl ate`).
 
 ---
 

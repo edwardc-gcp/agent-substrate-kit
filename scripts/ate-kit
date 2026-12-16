@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Zero-install launcher for `ate-kit` when installed via `agy plugin install`
+# or run directly from a git checkout (no uv/pip required).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHONPATH="${ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}" exec python3 -B -m ate_kit "$@"

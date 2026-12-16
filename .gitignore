@@ -1,0 +1,9 @@
+.DS_Store
+*.swp
+*.tmp
+.env
+.env.local
+*.token
+__pycache__/
+*.py[cod]
+/tmp/

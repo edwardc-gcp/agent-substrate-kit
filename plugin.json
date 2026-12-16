@@ -1,0 +1,30 @@
+{
+  "name": "agent-substrate-kit",
+  "displayName": "Agent Substrate Kit",
+  "version": "0.1.0",
+  "description": "Onboarding, Day 2 operations, cross-plane triage, and deterministic safety guardrails for CNCF Agent Substrate (kubectl ate) across Kubernetes and GKE.",
+  "category": "deployment",
+  "keywords": [
+    "agent-substrate",
+    "ate",
+    "kubectl-ate",
+    "gke",
+    "kubernetes",
+    "stateful-agents",
+    "gvisor",
+    "microvm",
+    "day2-ops",
+    "adk"
+  ],
+  "author": {
+    "name": "Edward Chuang",
+    "url": "https://github.com/edwardc-gcp"
+  },
+  "homepage": "https://github.com/edwardc-gcp/agent-substrate-kit",
+  "repository": "https://github.com/edwardc-gcp/agent-substrate-kit",
+  "suggestedPrompts": [
+    "Run an Agent Substrate preflight check on my current Kubernetes cluster and report readiness.",
+    "Audit my agent code and manifests for Agent Substrate v1.0 contracts and validate them.",
+    "Diagnose why my Agent Substrate actor is crashing or failing requests across Kubernetes, Substrate, and logs."
+  ]
+}

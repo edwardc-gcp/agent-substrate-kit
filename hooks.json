@@ -1,0 +1,17 @@
+{
+  "agent-substrate-safety-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env -u BASH_ENV bash ./scripts/ate_guard.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

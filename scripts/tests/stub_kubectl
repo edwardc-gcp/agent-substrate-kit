@@ -1,0 +1,381 @@
+#!/usr/bin/env bash
+# Hermetic kubectl + kubectl-ate stub controlled by STUB_SCENARIO env var.
+# Supported scenarios:
+#   gke_healthy, gke_mixed_valid, gke_e2_only, gke_autopilot, gke_136, gke_old_kubelet,
+#   kind_healthy, eks_healthy, baremetal_missing_ctb, unreachable, unauthorized, partial_discovery,
+#   empty_nodes_err, old_k8s, rbac_forbidden, ate_pods_not_ready, scale_to_zero,
+#   triage_crashed, triage_typo, triage_running, triage_crashmsg, triage_unreachable,
+#   triage_unauth, triage_deadline, triage_no_api_pods
+
+set -euo pipefail
+
+SCENARIO="${STUB_SCENARIO:-gke_healthy}"
+
+case "$*" in
+  "config current-context")
+    case "${SCENARIO}" in
+      kind_*) echo "kind-kind" ;;
+      eks_*) echo "arn:aws:eks:us-west-2:123456789012:cluster/ate-eks" ;;
+      baremetal_*) echo "kubernetes-admin@kubeadm" ;;
+      *) echo "gke_demo-proj_us-central1-a_ate-cluster" ;;
+    esac
+    ;;
+  "ate --version")
+    echo "kubectl-ate v1.0.1"
+    ;;
+  "version -o json")
+    case "${SCENARIO}" in
+      unreachable|triage_unreachable)
+        echo '{"clientVersion":{"major":"1","minor":"37","gitVersion":"v1.37.1"}}'
+        echo "Unable to connect to the server: dial tcp 127.0.0.1:6443: connect: connection refused" >&2
+        exit 1
+        ;;
+      unauthorized)
+        echo '{"clientVersion":{"major":"1","minor":"37","gitVersion":"v1.37.1"}}'
+        echo "error: You must be logged in to the server (Unauthorized)" >&2
+        exit 1
+        ;;
+      missing_gke_auth_plugin)
+        echo '{"clientVersion":{"major":"1","minor":"37","gitVersion":"v1.37.1"}}'
+        echo "Unable to connect to the server: error executing access token command \"gke-gcloud-auth-plugin\": err=exec: executable gke-gcloud-auth-plugin not found" >&2
+        exit 1
+        ;;
+      empty_server_major)
+        echo '{"clientVersion":{"major":"1","minor":"37","gitVersion":"v1.37.1"},"serverVersion":{"major":"","minor":"","gitVersion":""}}'
+        ;;
+      gke_136_zero_nodes)
+        echo '{"clientVersion":{"major":"1","minor":"37","gitVersion":"v1.37.1"},"serverVersion":{"major":"1","minor":"36","gitVersion":"v1.36.2-gke.50"}}'
+        ;;
+      old_k8s)
+        echo '{"clientVersion":{"major":"1","minor":"37","gitVersion":"v1.37.1"},"serverVersion":{"major":"1","minor":"35","gitVersion":"v1.35.2"}}'
+        ;;
+      eks_healthy|baremetal_missing_ctb|gke_136|gke_136_clientgo_warn)
+        echo '{"clientVersion":{"major":"1","minor":"37","gitVersion":"v1.37.1"},"serverVersion":{"major":"1","minor":"36+","gitVersion":"v1.36.1"}}'
+        ;;
+      *)
+        echo '{"clientVersion":{"major":"1","minor":"37","gitVersion":"v1.37.1"},"serverVersion":{"major":"1","minor":"37","gitVersion":"v1.37.0-gke.100"}}'
+        ;;
+    esac
+    ;;
+  "get --raw=/readyz")
+    [ "${SCENARIO}" = "unreachable" ] || [ "${SCENARIO}" = "triage_unreachable" ] || [ "${SCENARIO}" = "unauthorized" ] && exit 1
+    echo "ok"
+    ;;
+  "get nodes -o jsonpath={.items[0].spec.providerID}")
+    case "${SCENARIO}" in
+      unreachable|triage_unreachable)
+        echo "Unable to connect to the server: dial tcp 127.0.0.1:6443: connect: connection refused" >&2
+        exit 1
+        ;;
+      unauthorized)
+        echo "error: You must be logged in to the server (Unauthorized)" >&2
+        exit 1
+        ;;
+      rbac_forbidden)
+        echo 'Error from server (Forbidden): nodes is forbidden: User "tenant-dev" cannot list resource "nodes" in API group "" at the cluster scope' >&2
+        exit 1
+        ;;
+      empty_nodes_err|gke_136_zero_nodes)
+        printf 'Error executing template: array index out of bounds: index 0, length 0.\nPrinting more information for debugging the template:\n  template was: {.items[0].spec.providerID}\n' >&2
+        exit 1
+        ;;
+      gke_136_clientgo_warn)
+        echo "W1215 10:00:00.000000 1234 warnings.go:70] client-go deprecation warning" >&2
+        echo "gce://demo-proj/us-central1-a/gke-ate-node-1"
+        ;;
+      kind_*) echo "kind://docker/kind/kind-control-plane" ;;
+      eks_*) echo "aws:///us-west-2a/i-0123456789abcdef0" ;;
+      baremetal_*) echo "" ;;
+      *) echo "gce://demo-proj/us-central1-a/gke-ate-node-1" ;;
+    esac
+    ;;
+  "api-resources --api-group=certificates.k8s.io")
+    case "${SCENARIO}" in
+      unreachable|triage_unreachable|unauthorized) exit 1 ;;
+      rbac_forbidden)
+        echo 'Error from server (Forbidden): cannot list resource in API group "certificates.k8s.io"' >&2
+        exit 1
+        ;;
+      partial_discovery)
+        echo "NAME                         SHORTNAMES   APIVERSION              NAMESPACED   KIND"
+        echo "clustertrustbundles                       certificates.k8s.io/v1  false        ClusterTrustBundle"
+        echo "podcertificaterequests                    certificates.k8s.io/v1  true         PodCertificateRequest"
+        echo "error: unable to retrieve the complete list of server APIs: metrics.k8s.io/v1beta1: the server is currently unable to handle the request" >&2
+        exit 1
+        ;;
+      old_k8s)
+        echo "NAME                         SHORTNAMES   APIVERSION              NAMESPACED   KIND"
+        echo "certificatesigningrequests   csr          certificates.k8s.io/v1  false        CertificateSigningRequest"
+        ;;
+      baremetal_missing_ctb)
+        echo "NAME                         SHORTNAMES   APIVERSION              NAMESPACED   KIND"
+        echo "podcertificaterequests                    certificates.k8s.io/v1  true         PodCertificateRequest"
+        ;;
+      *)
+        echo "NAME                         SHORTNAMES   APIVERSION              NAMESPACED   KIND"
+        echo "clustertrustbundles                       certificates.k8s.io/v1  false        ClusterTrustBundle"
+        echo "podcertificaterequests                    certificates.k8s.io/v1  true         PodCertificateRequest"
+        ;;
+    esac
+    ;;
+  "get crd -o name")
+    case "${SCENARIO}" in
+      unreachable|triage_unreachable|unauthorized) exit 1 ;;
+      rbac_forbidden)
+        echo 'Error from server (Forbidden): customresourcedefinitions.apiextensions.k8s.io is forbidden: cannot list resource' >&2
+        exit 1
+        ;;
+      *)
+        echo "customresourcedefinition.apiextensions.k8s.io/workerpools.ate.dev"
+        echo "customresourcedefinition.apiextensions.k8s.io/sandboxconfigs.ate.dev"
+        ;;
+    esac
+    ;;
+  "-n ate-system get pods --no-headers"|"-n ate-system get pods")
+    case "${SCENARIO}" in
+      unreachable|triage_unreachable)
+        echo "Unable to connect to the server: dial tcp 127.0.0.1:6443: connect: connection refused" >&2
+        exit 1
+        ;;
+      unauthorized)
+        echo "error: You must be logged in to the server (Unauthorized)" >&2
+        exit 1
+        ;;
+      rbac_forbidden)
+        echo 'Error from server (Forbidden): pods is forbidden: User "tenant-dev" cannot list resource "pods" in API group "" in the namespace "ate-system"' >&2
+        exit 1
+        ;;
+      ate_pods_not_ready)
+        echo "ate-api-server-abc    0/2   Running   0   10m"
+        echo "atelet-xyz            2/2   Running   0   10m"
+        ;;
+      ate_pods_evicted)
+        echo "ate-api-server-old    0/2   Evicted   0   2d"
+        echo "ate-api-server-abc    2/2   Running   0   10m"
+        echo "atelet-xyz            2/2   Running   0   10m"
+        ;;
+      ate_pods_terminated)
+        echo "ate-api-server-old    0/2   Terminated     0   2d"
+        echo "ate-api-server-shut   0/2   Shutdown       0   2d"
+        echo "ate-api-server-ns     0/2   NodeShutdown   0   2d"
+        echo "ate-api-server-abc    2/2   Running        0   10m"
+        echo "atelet-xyz            2/2   Running        0   10m"
+        ;;
+      triage_pods_clientgo_warn)
+        echo "W1215 10:00:00.000000 1234 warnings.go:70] client-go deprecation warning" >&2
+        echo "ate-api-server-old    0/2   Terminated   0   2d"
+        echo "ate-api-server-abc    2/2   Running      0   10m"
+        ;;
+      *)
+        echo "ate-api-server-abc    2/2   Running   0   10m"
+        echo "atelet-xyz            2/2   Running   0   10m"
+        echo "atenet-router-123     2/2   Running   0   10m"
+        ;;
+    esac
+    ;;
+  "get nodes -o jsonpath="*)
+    # Columns: name|instance-type|gke-spot|gke-preemptible|gke-provisioning|sandbox|autopilot|ate.dev/workloadType|gke-autopilot|kubeletVersion
+    case "${SCENARIO}" in
+      unreachable|triage_unreachable|unauthorized) exit 1 ;;
+      rbac_forbidden)
+        echo 'Error from server (Forbidden): nodes is forbidden: cannot list resource "nodes"' >&2
+        exit 1
+        ;;
+      empty_nodes_err|gke_136_zero_nodes)
+        echo ""
+        ;;
+      gke_e2_only)
+        echo "node-1|e2-standard-4|true|||gvisor||||v1.37.0-gke.100|amd64"
+        ;;
+      gke_arm64_only)
+        echo "node-arm-1|t2a-standard-4||||||||v1.37.0-gke.100|arm64"
+        ;;
+      gke_mixed_arm64)
+        echo "node-arm-1|t2a-standard-4||||||||v1.37.0-gke.100|arm64"
+        echo "node-x86-1|c3-standard-4||||||||v1.37.0-gke.100|amd64"
+        ;;
+      kind_arm64)
+        echo "node-1|||||||||v1.37.0|arm64"
+        ;;
+      gke_autopilot)
+        echo "gk3-node-1|e2-standard-4|||||true||true|v1.37.0-gke.100"
+        ;;
+      gke_old_kubelet)
+        echo "gke-ate-node-1|c3-standard-4||||||||v1.36.2-gke.50"
+        ;;
+      gke_sys_old_kubelet)
+        echo "sys-pg-1|e2-standard-4||||||ate-postgres||v1.36.2-gke.50"
+        echo "worker-c3-1|c3-standard-4||||||||v1.37.0-gke.100"
+        ;;
+      gke_mixed_valid)
+        echo "sys-pg-1|e2-standard-4||||||ate-postgres||v1.37.0-gke.100"
+        echo "sys-infra-1|e2-standard-4||||||ate-system-infra||v1.37.0-gke.100"
+        echo "worker-c3-1|c3-standard-4||||||||v1.37.0-gke.100"
+        echo "worker-c3-2|c3-standard-4||||||||v1.37.0-gke.100"
+        ;;
+      scale_to_zero)
+        echo "sys-pg-1|e2-standard-4||||||ate-postgres||v1.37.0-gke.100"
+        echo "sys-infra-1|e2-standard-4||||||ate-system-infra||v1.37.0-gke.100"
+        ;;
+      kind_*|baremetal_*)
+        echo "node-1|||||||||v1.37.0"
+        ;;
+      eks_*)
+        echo "ip-10-0-1-10|m7i.xlarge||||||||v1.36.1-eks"
+        ;;
+      *)
+        echo "gke-ate-node-1|c3-standard-4||||||||v1.37.0-gke.100"
+        echo "gke-ate-node-2|c3-standard-4||||||||v1.37.0-gke.100"
+        ;;
+    esac
+    ;;
+  "ate get actor "*|"ate --token-file "*" get actor "*)
+    # Upstream kubectl-ate ALWAYS prints this warning on stderr when --token-file is absent (F9 guard!)
+    case "$*" in
+      *"--token-file"*) ;;
+      *) echo "Warning: no --token-file given; acting as the shared identity 'ate-client' (all atespaces)" >&2 ;;
+    esac
+    WANT_JSON=0
+    case "$*" in *"-o json"*) WANT_JSON=1 ;; esac
+    if [ "${SCENARIO}" = "triage_unreachable" ]; then
+      echo "Unable to connect to the server: dial tcp 127.0.0.1:6443: connect: connection refused" >&2
+      exit 1
+    elif [ "${SCENARIO}" = "triage_unauth" ]; then
+      echo "Error: rpc error: code = Unauthenticated desc = token has expired" >&2
+      exit 1
+    elif [ "${SCENARIO}" = "triage_deadline" ]; then
+      echo "Error: rpc error: code = DeadlineExceeded desc = context deadline exceeded" >&2
+      exit 1
+    elif [ "${SCENARIO}" = "triage_no_api_pods" ]; then
+      echo "Error: failed to connect to ate-api-server: no ready api pods in ate-system" >&2
+      exit 1
+    elif [ "${SCENARIO}" = "rbac_forbidden" ]; then
+      echo "Error: rpc error: code = PermissionDenied desc = user does not have viewer access to atespace day2-lab" >&2
+      exit 1
+    elif [ "${SCENARIO}" = "triage_typo" ]; then
+      echo "Error: rpc error: code = NotFound desc = actor day2-lab/dev-carl not found" >&2
+      exit 1
+    elif [ "${SCENARIO}" = "triage_crashmsg" ]; then
+      if [ "${WANT_JSON}" -eq 1 ]; then
+        cat <<'JSON'
+{
+  "metadata": {"atespace": "day2-lab", "name": "dev-dave"},
+  "status": {
+    "error": "worker pod not found after node preemption",
+    "snapshots": [{"durableSnapshot": {"state": "SNAPSHOT_STORAGE_STATE_COMPLETED"}}],
+    "state": "ACTOR_STATE_CRASHED"
+  }
+}
+JSON
+      else
+        cat <<'YAML'
+metadata:
+  atespace: day2-lab
+  name: dev-dave
+status:
+  error: worker pod not found after node preemption
+  snapshots:
+  - durableSnapshot:
+      state: SNAPSHOT_STORAGE_STATE_COMPLETED
+  state: ACTOR_STATE_CRASHED
+YAML
+      fi
+    elif [ "${SCENARIO}" = "triage_crashed" ]; then
+      if [ "${WANT_JSON}" -eq 1 ]; then
+        cat <<'JSON'
+{
+  "metadata": {"atespace": "day2-lab", "name": "dev-carol"},
+  "status": {
+    "snapshots": [{"durableSnapshot": {"state": "SNAPSHOT_STORAGE_STATE_COMPLETED"}}],
+    "state": "ACTOR_STATE_CRASHED"
+  }
+}
+JSON
+      else
+        cat <<'YAML'
+metadata:
+  atespace: day2-lab
+  name: dev-carol
+status:
+  snapshots:
+  - durableSnapshot:
+      state: SNAPSHOT_STORAGE_STATE_COMPLETED
+  state: ACTOR_STATE_CRASHED
+YAML
+      fi
+    else
+      if [ "${WANT_JSON}" -eq 1 ]; then
+        cat <<'JSON'
+{
+  "metadata": {"atespace": "day2-lab", "name": "dev-alice"},
+  "status": {
+    "snapshots": [{"durableSnapshot": {"state": "SNAPSHOT_STORAGE_STATE_COMPLETED"}}],
+    "state": "ACTOR_STATE_RUNNING",
+    "workerAssignment": {
+      "workerNamespace": "day2-lab",
+      "workerPod": "warm-gvisor-worker-0"
+    }
+  }
+}
+JSON
+      else
+        cat <<'YAML'
+metadata:
+  atespace: day2-lab
+  name: dev-alice
+status:
+  snapshots:
+  - durableSnapshot:
+      state: SNAPSHOT_STORAGE_STATE_COMPLETED
+  state: ACTOR_STATE_RUNNING
+  workerAssignment:
+    workerNamespace: day2-lab
+    workerPod: warm-gvisor-worker-0
+YAML
+      fi
+    fi
+    ;;
+  "ate get egress-policy "*|"ate --token-file "*" get egress-policy "*)
+    if [ "${SCENARIO}" = "triage_unreachable" ] || [ "${SCENARIO}" = "triage_deadline" ] || [ "${SCENARIO}" = "triage_no_api_pods" ]; then
+      echo "Unable to connect to the server: connection refused" >&2
+      exit 1
+    elif [ "${SCENARIO}" = "rbac_forbidden" ] || [ "${SCENARIO}" = "triage_unauth" ]; then
+      echo "Error: PermissionDenied: Forbidden" >&2
+      exit 1
+    elif [ "${SCENARIO}" = "triage_crashed" ] || [ "${SCENARIO}" = "triage_typo" ] || [ "${SCENARIO}" = "triage_crashmsg" ]; then
+      echo "Error: egress policy not found" >&2
+      exit 1
+    else
+      echo "rules:"
+      echo "- https:"
+      echo "    hostnames: [aiplatform.googleapis.com]"
+    fi
+    ;;
+  "ate get workers"|"ate --token-file "*" get workers")
+    [ "${SCENARIO}" = "triage_unreachable" ] && { echo "connection refused" >&2; exit 1; }
+    [ "${SCENARIO}" = "rbac_forbidden" ] && { echo "Forbidden" >&2; exit 1; }
+    echo "NAME                  STATE                ACTORS"
+    echo "warm-gvisor-worker-0  WORKER_STATE_ACTIVE  1/1000"
+    ;;
+  "ate top workers"|"ate --token-file "*" top workers")
+    [ "${SCENARIO}" = "triage_unreachable" ] && { echo "connection refused" >&2; exit 1; }
+    [ "${SCENARIO}" = "rbac_forbidden" ] && { echo "Forbidden" >&2; exit 1; }
+    echo "NAME                  CPU    MEMORY"
+    echo "warm-gvisor-worker-0  120m   256Mi"
+    ;;
+  "ate logs actor "*|"ate --token-file "*" logs actor "*)
+    echo "2026-12-14T15:00:00Z Actor restored on warm-gvisor-worker-0"
+    echo "2026-12-14T15:00:01Z GET /readyz 200 OK"
+    ;;
+  *"get pod warm-gvisor-worker-0 -o jsonpath={.spec.nodeName}"|*"get pod worker-pool-0 -o jsonpath={.spec.nodeName}")
+    echo "ip-10-0-1-10"
+    ;;
+  *"get events"*)
+    echo "LAST SEEN   TYPE     REASON    OBJECT                       MESSAGE"
+    echo "1m          Normal   Started   pod/warm-gvisor-worker-0     Started container ateworker"
+    ;;
+  *)
+    echo "Unhandled stub kubectl invocation: $*" >&2
+    exit 1
+    ;;
+esac

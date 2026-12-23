@@ -9,9 +9,11 @@ from typing import List, Optional
 from ate_kit import __version__
 from ate_kit.access_cmd import run_access_bind, run_access_get
 from ate_kit.assets import references_dir, script_path
+from ate_kit.benchmark_cmd import run_benchmark
 from ate_kit.egress_cmd import run_egress_allow, run_egress_list
 from ate_kit.runner import compare_template_volumes, parse_manifest_file
 from ate_kit.setup_cmd import run_setup
+from ate_kit.sizing_cmd import NODE_SHAPES, run_sizing
 from ate_kit.teardown_cmd import run_teardown
 from ate_kit.upgrade_cmd import run_upgrade
 
@@ -182,6 +184,48 @@ def build_parser() -> argparse.ArgumentParser:
   p_td.add_argument("--dry-run", action="store_true", help="Print ordered teardown plan without deleting.")
   p_td.add_argument("--json", action="store_true", help="Emit JSON output.")
   p_td.set_defaults(func=run_teardown)
+
+  # sizing
+  p_sz = sub.add_parser("sizing", help="Deterministic WorkerPool packing, snapshot I/O, and 3-way FinOps cost calculator.")
+  p_sz.add_argument("--actors", type=int, required=True, help="Total registered Actors (e.g. 50 or 500).")
+  p_sz.add_argument("--active-fraction", type=float, default=0.10, help="Average fraction of Actors running concurrently (default: 0.10).")
+  p_sz.add_argument("--burst", type=float, default=2.5, help="Peak traffic burst multiplier (default: 2.5).")
+  p_sz.add_argument("--turn-seconds", type=float, default=30.0, help="Average active seconds per resume before suspend (default: 30).")
+  p_sz.add_argument("--actor-cpu", default="500m", help="Per-Actor CPU limit (e.g. 250m or 500m; default: 500m).")
+  p_sz.add_argument("--actor-mem", default="512Mi", help="Per-Actor memory limit (e.g. 384Mi or 512Mi; default: 512Mi).")
+  p_sz.add_argument("--worker-cpu", default="3", help="Per-Worker Pod CPU limit (default: 3 on a 4-vCPU node).")
+  p_sz.add_argument("--worker-mem", default="10Gi", help="Per-Worker Pod memory limit (default: 10Gi on a 16-GiB node).")
+  p_sz.add_argument("--max-actors", type=int, default=1000, help="ateworker --max-actors cap (default: 1000).")
+  p_sz.add_argument("--headroom", type=float, default=0.8, help="Scheduling headroom factor (default: 0.8 = 20%% spare).")
+  p_sz.add_argument("--node-shape", default="c3-standard-4", choices=sorted(NODE_SHAPES.keys()), help="Uniform x86 GKE node shape (default: c3-standard-4).")
+  p_sz.add_argument("--hourly-node-cost", type=float, help="Override On-Demand USD/hr price per node.")
+  p_sz.add_argument("--standby-cost-fraction", type=float, default=0.08, help="Suspended Standby CapacityBuffer cost ratio (default: 0.08).")
+  p_sz.add_argument("--peak-hours-per-day", type=float, default=4.0, help="Hours/day burst buffer nodes run active (default: 4).")
+  p_sz.add_argument("--workspace-mib", type=float, default=64.0, help="Average durable /workspace data per Actor in MiB (default: 64).")
+  p_sz.add_argument("--compression-ratio", type=float, default=0.45, help="zstd snapshot compression ratio (default: 0.45).")
+  p_sz.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+  p_sz.set_defaults(func=run_sizing)
+
+  # benchmark
+  p_bm = sub.add_parser("benchmark", help="Run concurrent multi-Actor HTTP waves and report P50/P95/P99 & 503 rates.")
+  p_bm.add_argument("--base-url", required=True, help="Gateway base URL (e.g. http://127.0.0.1:8080).")
+  p_bm.add_argument("--path-template", default="/actors/{actor}/triage", help="URL path template with {actor} placeholder.")
+  p_bm.add_argument("--actors", help="Comma-separated Actor names (overrides --actor-prefix/--actor-count).")
+  p_bm.add_argument("--actor-prefix", default="eng-", help="Actor name prefix when using --actor-count (default: eng-).")
+  p_bm.add_argument("--actor-count", type=int, default=24, help="Number of sequential Actors to benchmark (default: 24).")
+  p_bm.add_argument("--waves", type=int, default=3, help="Number of benchmark waves (default: 3).")
+  p_bm.add_argument("--concurrency", type=int, default=12, help="Concurrent HTTP requests per wave (default: 12).")
+  p_bm.add_argument("--wave-pause", type=float, default=2.5, help="Seconds to pause between waves (default: 2.5).")
+  p_bm.add_argument("--method", default="POST", choices=["GET", "POST", "get", "post"], help="HTTP method (default: POST).")
+  p_bm.add_argument("--body", help="JSON request body for POST requests.")
+  p_bm.add_argument("--header", action="append", help="Extra HTTP header `Key: Value` (repeatable).")
+  p_bm.add_argument("--target-header-atespace", help="Also set `ate-target-actor: <atespace>/<actor>` header.")
+  p_bm.add_argument("--timeout", type=float, default=15.0, help="Per-request HTTP timeout in seconds (default: 15).")
+  p_bm.add_argument("--save-json", help="Save full benchmark JSON report to this path.")
+  p_bm.add_argument("--compare", help="Compare results against a previously saved baseline JSON file.")
+  p_bm.add_argument("--fail-on-503", action="store_true", help="Exit 1 if any HTTP 503 response occurs.")
+  p_bm.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+  p_bm.set_defaults(func=run_benchmark)
 
   # docs
   p_docs = sub.add_parser("docs", help="Print curated ate.dev raw Markdown documentation URLs.")

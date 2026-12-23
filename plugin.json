@@ -1,8 +1,8 @@
 {
   "name": "agent-substrate-kit",
   "displayName": "Agent Substrate Kit",
-  "version": "0.2.1",
-  "description": "The CLI (ate-kit) and skills that turn any coding agent into an expert at adopting, upgrading, hardening, and triaging CNCF Agent Substrate (ate.dev) across Kubernetes and GKE.",
+  "version": "0.3.0",
+  "description": "The CLI (ate-kit) and skills that turn any coding agent into an expert at adopting, scaling, benchmarking, upgrading, hardening, and triaging CNCF Agent Substrate (ate.dev) across Kubernetes and GKE.",
   "category": "deployment",
   "keywords": [
     "agent-substrate",

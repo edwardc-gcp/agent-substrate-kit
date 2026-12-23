@@ -105,7 +105,7 @@ for entry in sorted(os.listdir(skills_dir)):
     if os.path.isfile(p):
         skill_files.append((entry, p))
 
-expected = {"substrate-workflow", "substrate-adopt", "substrate-ops"}
+expected = {"substrate-workflow", "substrate-adopt", "substrate-ops", "substrate-perf"}
 found = {f for f, _ in skill_files}
 if found != expected:
     print(f"Expected skills {sorted(expected)}, found {sorted(found)}", file=sys.stderr)
@@ -142,7 +142,7 @@ for folder, path in skill_files:
             sys.exit(1)
 PYEOF
 then
-  pass "skills/*/SKILL.md valid (3 skills, frontmatter, 50-200 line budget, all links resolved)"
+  pass "skills/*/SKILL.md valid (4 skills, frontmatter, 50-200 line budget, all links resolved)"
 else
   fail "Skill validation failed"
 fi

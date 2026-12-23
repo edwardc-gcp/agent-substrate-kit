@@ -94,7 +94,7 @@ class ZeroInstallLauncherTests(unittest.TestCase):
         capture_output=True, text=True, check=False,
     )
     self.assertEqual(res.returncode, 0, msg=res.stderr)
-    self.assertIn("ate-kit 0.2.1", res.stdout)
+    self.assertIn("ate-kit 0.3.0", res.stdout)
     res_docs = subprocess.run(
         [str(launcher), "docs"],
         capture_output=True, text=True, check=False,
@@ -128,7 +128,9 @@ class SetupCommandTests(unittest.TestCase):
       self.assertTrue((wf_path.parent / "references" / "agent_contracts.md").is_file())
       # Also installed into detected Claude Code & Codex roots
       self.assertTrue((fake_home / ".claude" / "skills" / "substrate-ops" / "SKILL.md").is_file())
+      self.assertTrue((fake_home / ".claude" / "skills" / "substrate-perf" / "SKILL.md").is_file())
       self.assertTrue((fake_home / ".codex" / "skills" / "substrate-adopt" / "SKILL.md").is_file())
+      self.assertTrue((fake_home / ".codex" / "skills" / "substrate-perf" / "SKILL.md").is_file())
 
 
 class ValidateCompareVolumesTests(unittest.TestCase):
@@ -345,6 +347,123 @@ class TeardownCommandTests(unittest.TestCase):
     self.assertEqual(rc, 1)
     self.assertIn("Aborting cluster delete", err)
     self.assertFalse(any("clusters" in c and "delete" in c for c in calls))
+
+
+class SizingCommandTests(unittest.TestCase):
+  def test_sizing_math_and_3way_cost_comparison(self):
+    rc, out, err = run_cli([
+        "sizing",
+        "--actors", "50",
+        "--active-fraction", "0.10",
+        "--burst", "2.5",
+        "--turn-seconds", "30",
+        "--actor-cpu", "500m",
+        "--actor-mem", "512Mi",
+        "--worker-cpu", "3",
+        "--worker-mem", "10Gi",
+        "--node-shape", "c3-standard-4",
+        "--json",
+    ])
+    self.assertEqual(rc, 0, msg=err)
+    data = json.loads(out)
+    cap = data["capacity"]
+    # min(1000, floor(10240/512)=20, floor(3/0.5)=6) = 6 slots/worker
+    self.assertEqual(cap["slots_per_worker"], 6)
+    self.assertEqual(cap["limiting_factor"], "cpu")
+    self.assertAlmostEqual(cap["steady_running_actors"], 5.0)
+    self.assertAlmostEqual(cap["peak_running_actors"], 12.5)
+    # steady_workers = ceil(5.0 / (6 * 0.8)) = ceil(5.0 / 4.8) = 2
+    # peak_workers = ceil(12.5 / 4.8) = 3
+    self.assertEqual(cap["steady_workers"], 2)
+    self.assertEqual(cap["peak_workers"], 3)
+    self.assertEqual(cap["burst_standby_workers"], 1)
+    cost = data["monthly_cost_usd"]
+    self.assertGreater(cost["dedicated_pods_24x7"]["total_usd"], cost["static_peak_substrate"]["total_usd"])
+    self.assertGreater(cost["static_peak_substrate"]["total_usd"], cost["base_plus_standby_buffer"]["total_usd"])
+    self.assertGreater(cost["base_plus_standby_buffer"]["savings_vs_dedicated_pct"], 60.0)
+
+  def test_sizing_rejects_oversized_actor(self):
+    rc, _, err = run_cli([
+        "sizing", "--actors", "10", "--actor-cpu", "4", "--worker-cpu", "2",
+    ])
+    self.assertEqual(rc, 1)
+    self.assertIn("does not fit", err)
+
+
+class BenchmarkCommandTests(unittest.TestCase):
+  def test_benchmark_waves_503_and_before_after_compare(self):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    mode = {"fail_half": True}
+    seen_headers = []
+
+    class Handler(BaseHTTPRequestHandler):
+      def log_message(self, fmt, *args):
+        del fmt, args
+
+      def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length:
+          self.rfile.read(length)
+        seen_headers.append(self.headers.get("ate-target-actor"))
+        if mode["fail_half"] and self.path.endswith(("2/triage", "4/triage")):
+          self.send_response(503)
+          self.end_headers()
+          self.wfile.write(b"no worker has room for the actor")
+          return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"boot_id": "abc123", "app_version": "v2"}).encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+      with tempfile.TemporaryDirectory() as tmp:
+        base_json = Path(tmp) / "before.json"
+        # Baseline run with 50% 503s
+        rc, out, err = run_cli([
+            "benchmark",
+            "--base-url", f"http://127.0.0.1:{port}",
+            "--actor-prefix", "eng-",
+            "--actor-count", "4",
+            "--waves", "2",
+            "--concurrency", "4",
+            "--wave-pause", "0",
+            "--target-header-atespace", "triage-bench",
+            "--save-json", str(base_json),
+            "--json",
+        ])
+        self.assertEqual(rc, 0, msg=err)
+        b_data = json.loads(out)
+        self.assertEqual(b_data["overall"]["requests"], 8)
+        self.assertEqual(b_data["overall"]["http_503"], 4)
+        self.assertAlmostEqual(b_data["overall"]["http_503_rate_pct"], 50.0)
+        self.assertIn("triage-bench/eng-1", seen_headers)
+
+        # Tuned run: 0% 503s, compare against baseline
+        mode["fail_half"] = False
+        rc, out, err = run_cli([
+            "benchmark",
+            "--base-url", f"http://127.0.0.1:{port}",
+            "--actor-prefix", "eng-",
+            "--actor-count", "4",
+            "--waves", "2",
+            "--concurrency", "4",
+            "--wave-pause", "0",
+            "--compare", str(base_json),
+            "--fail-on-503",
+        ])
+        self.assertEqual(rc, 0, msg=err)
+        self.assertIn("Before vs. After Comparison", out)
+        self.assertIn("50.0%", out)
+        self.assertIn("0.0%", out)
+    finally:
+      server.shutdown()
+      server.server_close()
 
 
 if __name__ == "__main__":

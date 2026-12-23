@@ -16,7 +16,7 @@ Base coding models have zero built-in knowledge of CNCF Agent Substrate (`kubect
 - `kubectl ate get egress-policy` exits `0` even when no policy exists, and live updates require preserving `metadata.uid`/`version` plus waiting up to 15s for DNS + egress cache convergence.
 - Deleting a GKE cluster before removing `ate-system` and waiting for `data-postgres-0` PV release leaves behind a billable **500 GiB Persistent Disk**.
 
-`ate-kit` encodes these invariants into **one zero-dependency CLI** plus **3 modular skills** (`substrate-workflow`, `substrate-adopt`, `substrate-ops`) so your coding agent executes Day-2 operations reliably on the first try.
+`ate-kit` encodes these invariants into **one zero-dependency CLI** plus **4 modular skills** (`substrate-workflow`, `substrate-adopt`, `substrate-ops`, `substrate-perf`) so your coding agent executes Day-2 operations, benchmarking, and FinOps right-sizing reliably on the first try.
 
 ---
 
@@ -27,10 +27,10 @@ Base coding models have zero built-in knowledge of CNCF Agent Substrate (`kubect
 ### Option 1: Native Antigravity CLI (`agy`) plugin install (zero `uv`/`pip` needed)
 
 ```bash
-agy plugin install https://github.com/edwardc-gcp/agent-substrate-kit.git
+agy plugin install https://github.com/edwardc-gcp/agent-substrate-kit/tree/v0.3.0
 ```
 
-This immediately loads all 3 skills (`substrate-workflow`, `substrate-adopt`, `substrate-ops`), `rules/AGENTS.md`, and the zero-install `scripts/ate-kit` launcher inside `agy`.
+This immediately loads all 4 skills (`substrate-workflow`, `substrate-adopt`, `substrate-ops`, `substrate-perf`), `rules/AGENTS.md`, and the zero-install `scripts/ate-kit` launcher inside `agy`.
 
 ### Option 2: Hand `setup.md` to any coding agent (`agy`, Claude Code, or Codex)
 
@@ -72,6 +72,7 @@ ate-kit setup
 | **`substrate-workflow`** | Entry-point router printed by `ate-kit setup`; enforces two-control-plane discipline, `ate-kit` command preference, explicit approval before destructive actions, and objective verification gates |
 | **`substrate-adopt`** | Onboarding & refactoring agent code for Agent Substrate: Zero-Secrets Egress, MITM trust bundles, `durableDir`, `uvicorn >= 0.29` `handle_exit` for `SIGTERM`, Golden Snapshot determinism, idle-suspend gateways + 5s Request Parking |
 | **`substrate-ops`** | Day-2 operations with `ate-kit`: capacity-safe `v1 -> v2` upgrades, Tag cloning, `ACTOR_STATE_CRASHED` recovery (`revert`), OpenFGA `AccessPolicy` (`--token-file`), live `EgressPolicy` updates, cross-pod `--trace` & Cloud Logging triage, and safe teardown |
+| **`substrate-perf`** | Production scaling, benchmarking & FinOps: `slots_per_worker` packing math, in-cluster `ate-target-actor` SPIFFE mTLS gateways, `ASYNCHRONOUS` local-disk caching vs. `SYNCHRONOUS` eviction, GKE custom `ComputeClass` + Standby `CapacityBuffer` (~8% idle cost), and GMP `ClusterRules` SLOs |
 
 ---
 
@@ -81,13 +82,15 @@ Every mutating command supports `--dry-run` and structured `--json` output (and 
 
 | Command | What it does |
 | :--- | :--- |
-| `ate-kit setup [--dry-run] [--workspace]` | Installs the 3 skills into detected coding agents (`agy`, Claude Code, Codex), checks `kubectl`/`kubectl-ate`, and prints `substrate-workflow/SKILL.md` on the last line |
+| `ate-kit setup [--dry-run] [--workspace]` | Installs the 4 skills into detected coding agents (`agy`, Claude Code, Codex), checks `kubectl`/`kubectl-ate`, and prints `substrate-workflow/SKILL.md` on the last line |
 | `ate-kit preflight` | Checks K8s >=1.37, `PodCertificateRequest`/`ClusterTrustBundle`, `ate.dev/v1` CRDs, `ate-system` health, and uniform x86 Worker nodes (GKE, EKS, AKS, Kind) |
 | `ate-kit validate <path> [--compare-volumes <v1.yaml>]` | Offline static validator catching `e2-*`, `:latest`, obsolete `readyz`/`v1alpha1`, inline secrets, forbidden mounts, and `v1`/`v2` volume/mount mismatches |
 | `ate-kit upgrade <actor> -a <ns> --to-template <v2>` | Capacity-safe atomic upgrade: verifies volume parity, suspends (`--mode=sync`) + creates rollback Tag *before* registering `v2` Golden Snapshot, updates actor, resumes with `--trace` |
 | `ate-kit access bind -a <ns> --sa <ns:sa> --role <role>` | Creates SA (optional), binds least-privilege OpenFGA `AccessPolicy`, and mints `--audience api.ate-system.svc` JWT (`--token-out`, `chmod 600`) |
 | `ate-kit egress allow <actor> -a <ns> --host <host>` | Safe live `EgressPolicy` read-modify-write preserving `metadata.uid`/`version`, handling empty exit-0 trap, supporting `--replace-header` and `--wait` (15s TTL) |
 | `ate-kit triage <actor> -a <ns> [--worker-ns <ns>]` | Cross-plane RCA across Substrate Actor, EgressPolicy, Workers, `ate-system`, Worker Pod events, actor logs, and GKE Cloud Logging filter |
+| `ate-kit sizing --actors <N> ... [--json]` | Deterministic WorkerPool packing (`slots_per_worker`, 20% headroom), snapshot bandwidth/disk I/O, and 3-way monthly FinOps cost comparison (Dedicated Pods vs. Static Peak vs. Base + Standby `CapacityBuffer`) |
+| `ate-kit benchmark --base-url <url> ... [--compare <file>]` | Zero-dependency concurrent multi-Actor wave benchmarker reporting `200`/`503` rates, P50/P95/P99 latency, and Before vs. After comparison tables |
 | `ate-kit teardown -a <ns> [--full-cluster] [--yes]` | Ordered teardown requiring `--yes` (or `--dry-run`), refusing GKE cluster delete until `data-postgres-0` PV is released, and checking for orphaned 500 GiB disks |
 | `ate-kit docs` | Prints curated raw Markdown `ate.dev` documentation URLs |
 

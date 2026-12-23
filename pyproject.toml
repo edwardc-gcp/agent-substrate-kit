@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-substrate-kit"
-version = "0.3.0"
+version = "0.3.1"
 description = "The CLI and skills that turn any coding agent into an expert at adopting, operating, hardening, and triaging CNCF Agent Substrate (ate.dev) across Kubernetes and GKE."
 readme = "README.md"
 license = {text = "Apache-2.0"}

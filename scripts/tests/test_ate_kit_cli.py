@@ -94,7 +94,7 @@ class ZeroInstallLauncherTests(unittest.TestCase):
         capture_output=True, text=True, check=False,
     )
     self.assertEqual(res.returncode, 0, msg=res.stderr)
-    self.assertIn("ate-kit 0.3.0", res.stdout)
+    self.assertIn("ate-kit 0.3.1", res.stdout)
     res_docs = subprocess.run(
         [str(launcher), "docs"],
         capture_output=True, text=True, check=False,

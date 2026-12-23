@@ -69,12 +69,12 @@ ate-kit benchmark --base-url http://127.0.0.1:8080 --path-template /actors/{acto
 ```
 
 Tune these four levers together:
-1. **Right-size Actor & Worker limits (`slots_per_worker`)**: I/O-bound LLM agents rarely saturate 1 full vCPU. Moving from `1 CPU / 512Mi` on a `1 CPU / 1536Mi` Worker (`1 slot`) to `500m CPU / 512Mi` on a `3 CPU / 10Gi` Worker (`6 slots`, leaving ~1 vCPU / 6 GiB on a `c3-standard-4` node for `atelet` and GKE daemons) — or `250m CPU / 384Mi` (`12 slots`) — multiplies concurrency **6x–12x on the exact same VM**.
-2. **Dual durability mode (`ASYNCHRONOUS` idle vs. `SYNCHRONOUS` eviction)**:
+1. **Right-size Actor & Worker limits (`slots_per_worker`) and pin uniform CPU on NAP clusters**: I/O-bound LLM agents rarely saturate 1 full vCPU. Moving from `1 CPU / 512Mi` on a `1 CPU / 1536Mi` Worker (`1 slot`) to `500m CPU / 512Mi` on a `3 CPU / 10Gi` Worker (`6 slots`, `requests: 1000m / 3Gi` so rolling updates fit cleanly on 2 `c3-standard-4` nodes alongside `ate-system`) multiplies concurrency **6x on the exact same VM**. When `--enable-autoprovisioning` is enabled on GKE, **always pin `spec.template.nodeSelector: {"cloud.google.com/machine-family": "<family>"}`** on WorkerPools so NAP never provisions a mixed-CPU `e2-*` node (which forces cross-worker restores to fall back from ~300ms `MEMORY` snapshots to 15–30s `rootfs` cold boots).
+2. **Pre-warm upgraded Actors before burst traffic**: After updating existing Actors to a new `ActorTemplate` (`pilot -> dense`), each Actor's *first* wake falls back to `ROOTFS`/`VOLUMES` cold startup (importing Python/ADK from scratch) rather than `MEMORY` restore. Run a controlled rolling warm-up (`resume` + `suspend --mode=async`) on upgraded Actors before opening high-concurrency burst traffic so every Actor holds a local `MEMORY` snapshot (~130ms checkpoint, ~300ms restore).
+3. **Dual durability mode (`ASYNCHRONOUS` idle vs. `SYNCHRONOUS` eviction)**:
    - Routine idle suspends MUST use **`--mode=async`** (default): `atelet` writes to `/var/lib/ate` locally in milliseconds, delays GCS upload by `--snapshot-upload-delay` (`5m`), and keeps a local disk copy for `--snapshot-detach-delay` (`30m`) so returning Actors restore from local disk instead of downloading from GCS.
    - Eviction drains (`eviction_pending=true` after `SIGTERM`) MUST still use **`--mode=sync`** so state reaches GCS before the Worker Pod exits.
-3. **Tune `IDLE_AFTER` inside Request Parking (`5s`)**: `atenet-router` parks requests up to `--parked-request-budget` (`5s`, `--parked-request-max=1024`). Set `IDLE_AFTER=2s` (not `30s` or `60s`) when burst demand exceeds running slots, while avoiding `<1s` thrashing during multi-turn tool calls.
-4. **Prevent disk & STS bottlenecks at scale**: Default 100 GiB `hyperdisk-balanced` caps at 290 MiB/s (`2 * peak_resume_rate * snapshot_size / total_nodes`). Mount a dedicated disk at `/var/lib/ate/snapshots` or raise provisioned throughput when exceeding 290 MiB/s/node.
+4. **Tune `IDLE_AFTER` inside Request Parking (`5s`)**: `atenet-router` parks requests up to `--parked-request-budget` (`5s`, `--parked-request-max=1024`). Set `IDLE_AFTER=1s` (for tight multi-wave burst rotation on 12 slots) or `2s` (leaving 3–4s of headroom for async suspend + restore inside the 5s budget), and remember to reconnect any local `kubectl port-forward svc/triage-gateway` after patching gateway env vars triggers a Pod rollout. Also watch node disk throughput (`2 * peak_resume_rate * snapshot_size / total_nodes` vs. 290 MiB/s on 100 GiB `hyperdisk-balanced`; mount a dedicated disk at `/var/lib/ate/snapshots` above that threshold).
 
 ---
 
@@ -86,7 +86,7 @@ For burst capacity without paying 100% 24/7 idle compute (see [provider_gke.md](
 - **Custom `ComputeClass` (`cloud.google.com/v1`)**:
   - Use **node-based** `ComputeClass` only (never `podFamily`, never `e2-*`, never Spot VMs for stateful Actors, never `nodePoolConfig.sandbox.type: microvm`).
   - Order uniform x86 priorities (`c3-standard-4`, `n4-standard-4`, `n2-standard-4`) with `nodePoolAutoCreation.enabled: true` and `nodePoolConfig.imageType: cos_containerd`.
-  - Include high-density Linux `sysctl` settings in `priorityDefaults.nodeSystemConfig.linuxNodeConfig.sysctls` (`fs.inotify.max_user_instances: 65536`, `fs.inotify.max_user_watches: 1048576`, `net.ipv4.neigh.default.gc_thresh1/2/3: 4096/16384/32768`).
+  - Include high-density Linux `sysctl` settings in `priorityDefaults.nodeSystemConfig.linuxNodeConfig.sysctls` using **unquoted integers** (GKE 1.37 CRD rejects quoted strings): `fs.inotify.max_user_instances: 65536`, `fs.inotify.max_user_watches: 1048576`, `net.ipv4.neigh.default.gc_thresh1/2/3: 4096/16384/32768`.
 - **Standby `CapacityBuffer` (`autoscaling.x-k8s.io/v1beta1`)**:
   - Uses `provisioningStrategy: buffer.gke.io/standby-capacity` (~8% of active VM cost on `c3-standard-4` with 100 GiB boot disk; ~20–35s VM resume, ~50–85s Worker ready).
   - Reference a `PodTemplate` in the same namespace sized to **one Worker Pod's** CPU/memory requests (never include `ate.dev/kvm` in the buffer template; avoid Local SSDs or >208 GB RAM shapes).

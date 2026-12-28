@@ -27,7 +27,7 @@ Base coding models have zero built-in knowledge of CNCF Agent Substrate (`kubect
 ### Option 1: Native Antigravity CLI (`agy`) plugin install (zero `uv`/`pip` needed)
 
 ```bash
-agy plugin install https://github.com/edwardc-gcp/agent-substrate-kit/tree/v0.4.0
+agy plugin install https://github.com/edwardc-gcp/agent-substrate-kit/tree/v0.4.1
 ```
 
 This immediately loads all 5 skills (`substrate-workflow`, `substrate-adopt`, `substrate-ops`, `substrate-perf`, `substrate-fleet`), `rules/AGENTS.md`, and the zero-install `scripts/ate-kit` launcher inside `agy`.

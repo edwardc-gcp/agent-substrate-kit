@@ -74,16 +74,39 @@ def _build_rule(
   return {scheme: block}
 
 
-def _rule_signature(rule: Dict[str, Any]) -> Tuple[Any, ...]:
+def _normalize_proto_obj(obj: Any) -> Any:
+  """Normalize protojson stringified int64 fields (e.g. expirationSeconds: '300' vs 300)."""
+  if isinstance(obj, dict):
+    out = {}
+    for k, v in obj.items():
+      if k == "expirationSeconds" and isinstance(v, (int, str)) and str(v).isdigit():
+        out[k] = int(v)
+      else:
+        out[k] = _normalize_proto_obj(v)
+    return out
+  if isinstance(obj, list):
+    return [_normalize_proto_obj(x) for x in obj]
+  return obj
+
+
+def _rule_target_key(rule: Dict[str, Any]) -> Tuple[Any, ...]:
   scheme = "https" if "https" in rule else ("http" if "http" in rule else "other")
   block = rule.get(scheme) or {}
   if not isinstance(block, dict):
     return (scheme, json.dumps(rule, sort_keys=True))
   hosts = tuple(sorted(block.get("hostnames") or []))
-  ports = tuple(sorted((block.get("ports") or {}).get("numbers") or []))
+  ports = tuple(sorted(int(p) for p in ((block.get("ports") or {}).get("numbers") or [])))
+  return (scheme, hosts, ports)
+
+
+def _rule_signature(rule: Dict[str, Any]) -> Tuple[Any, ...]:
+  scheme, hosts, ports = _rule_target_key(rule)[:3] if len(_rule_target_key(rule)) == 3 else ("other", (), ())
+  block = rule.get(scheme) or {}
+  if not isinstance(block, dict):
+    return (scheme, json.dumps(rule, sort_keys=True))
   rh = ((block.get("effects") or {}).get("replaceHeaders")) or []
   rh_sig = tuple(sorted(
-      json.dumps(x, sort_keys=True) for x in rh if isinstance(x, dict)
+      json.dumps(_normalize_proto_obj(x), sort_keys=True) for x in rh if isinstance(x, dict)
   ))
   return (scheme, hosts, ports, rh_sig)
 
@@ -116,11 +139,19 @@ def _apply_egress_rule(
     action = "update"
     rules = list(existing.get("rules") or [])
     new_sig = _rule_signature(new_rule)
+    new_target = _rule_target_key(new_rule)
     if any(_rule_signature(r) == new_sig for r in rules if isinstance(r, dict)):
       already_present = True
       payload = existing
     else:
-      rules.append(new_rule)
+      replaced = False
+      for idx, r in enumerate(rules):
+        if isinstance(r, dict) and _rule_target_key(r) == new_target:
+          rules[idx] = new_rule
+          replaced = True
+          break
+      if not replaced:
+        rules.append(new_rule)
       payload = dict(existing)
       payload["rules"] = rules
 

@@ -21,14 +21,16 @@ Operate production multi-runtime **CNCF Agent Substrate (`ate.dev`, `v1.1.x`)** 
 Keep lightweight conversational Actors on dense `gvisor` Workers while routing untrusted code/build Actors onto Cloud Hypervisor **`microvm`** Workers in the same cluster:
 
 - **GKE Custom `ComputeClass` (`cloud.google.com/v1`) for MicroVMs**:
-  - Set `spec.priorityDefaults.enableNestedVirtualization: true` and `nodePoolConfig.imageType: cos_containerd` with uniform x86 priorities (`n4-standard-4`, `c3-standard-4`, `n2-standard-4`).
+  - Set `spec.priorityDefaults.enableNestedVirtualization: true` and top-level `spec.nodePoolConfig.imageType: cos_containerd` (note: `nodePoolConfig` is a top-level `spec` field in `cloud.google.com/v1`, NOT inside `spec.priorities[]`) with explicit uniform x86 `machineType` priorities (`c3-standard-4`, `n4-standard-4`, `n2-standard-4`).
   - Include high-density **unquoted integer** `sysctls` (`fs.inotify.max_user_instances: 65536`, `fs.inotify.max_user_watches: 1048576`, `net.ipv4.neigh.default.gc_thresh1/2/3: 4096/16384/32768`).
+  - **MicroVM asset bucket prerequisite**: Ensure `gs://<BUCKET_NAME>-assets` exists with `atelet`'s GKE WIF identity granted `roles/storage.objectViewer`, and install with `--sandbox-classes=gvisor,microvm --storage-bucket-name <BUCKET_NAME>` (or `ate-setup deploy sandboxconfig --sandbox-classes=microvm` on existing clusters).
   - **Solve GKE NAP's `ate.dev/kvm` blind spot**: Pending MicroVM Worker Pods request `ate.dev/kvm: 1`, which `atelet` advertises only *after* a node boots—so NAP cannot scale a MicroVM pool from 0 nodes alone. Set `spec.minimumCapacity.targetNodeCount: 1` (with explicit `machineType` priorities), use a Standby `CapacityBuffer`, or pre-create a 0-node pool labeled `clusterautoscaler-nodetemplate-resources.ate.dev/kvm=4096`.
-  - **Hard prohibitions**: Never set `nodePoolConfig.sandbox.type: microvm` (that enables Kata Pod Sandbox with a blocking taint), never use `podFamily`, never use `e2-*`, and never use Spot VMs.
+  - **Hard prohibitions**: Never set `spec.nodePoolConfig.sandbox.type: microvm` (that enables Kata Pod Sandbox with a blocking taint), never use `podFamily`, never use `e2-*`, and never use Spot VMs.
 - **MicroVM `WorkerPool` (`ate.dev/v1`)**:
   - Set `spec.sandboxClasses: [{name: microvm}]`, `spec.workerImage` to digest-pinned `ateworker-microvm:v1.1.0`, `spec.template.nodeSelector: {cloud.google.com/compute-class: substrate-microvm}`, and request/limit `ate.dev/kvm: 1` on the worker container.
 - **Multi-Container Guest Cgroup OOM Isolation**:
   - Unlike `gvisor` (one shared Sentry ignores per-container limits), `microvm` enforces `containers[].resources.limits` (`cpuMillicores` >= 10, `memoryBytes`, Actor total `>= 128 MiB`) inside the guest kernel. Place untrusted tests in a memory-capped `test-runner` sidecar so an OOM kills *only* `test-runner` while `agent` survives and reports cleanly!
+  - **Multi-container `SIGTERM` eviction contract**: On Worker Pod drain, `ateworker-microvm` forwards `SIGTERM` to *every* container in the Actor, not just the primary container. Every sidecar container must also catch `SIGTERM` without exiting (otherwise it exits before suspend and fails its `wakeupProbe` on cross-pod `MEMORY` restore), and the primary `/readyz` `wakeupProbe` should clear any snapshotted `eviction_pending` flag on resume!
 
 ---
 

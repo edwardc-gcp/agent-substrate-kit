@@ -41,7 +41,7 @@ def _parse_list_jwt_keys(raw: str) -> List[Dict[str, Any]]:
     if len(parts) < 2:
       continue
     first = parts[0].lower()
-    if first in ("kid", "id", "name", "key") or first.startswith(("---", "===")):
+    if first in ("active", "kid", "id", "name", "key") or first.startswith(("---", "===")):
       continue
     # Common formats:
     #   <kid>  ES256  active   (or `* <kid> ES256`, or `<kid> ES256 true`)

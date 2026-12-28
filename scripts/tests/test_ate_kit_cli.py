@@ -97,7 +97,7 @@ class ZeroInstallLauncherTests(unittest.TestCase):
         capture_output=True, text=True, check=False,
     )
     self.assertEqual(res.returncode, 0, msg=res.stderr)
-    self.assertIn("ate-kit 0.4.0", res.stdout)
+    self.assertIn("ate-kit 0.4.1", res.stdout)
     res_docs = subprocess.run(
         [str(launcher), "docs"],
         capture_output=True, text=True, check=False,
@@ -553,9 +553,9 @@ class BenchmarkCommandTests(unittest.TestCase):
         stub = Path(tmp) / "kubectl"
         stub.write_text(
             "#!/usr/bin/env bash\n"
-            "echo 'KEY ID       ALG    STATUS'\n"
-            "echo 'kid-old-1    ES256  active'\n"
-            "echo 'kid-new-2    ES256  published'\n",
+            "echo 'ACTIVE   KEY ID       ALGORITHM'\n"
+            "echo '*        kid-old-1    ES256'\n"
+            "echo '         kid-new-2    ES256'\n",
             encoding="utf-8",
         )
         stub.chmod(0o755)

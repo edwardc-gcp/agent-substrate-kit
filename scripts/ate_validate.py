@@ -472,6 +472,32 @@ def validate_doc(
             warnings.append(
                 f"{path}:{key_line(sc, 'storageLocation', cur_loc)}: `snapshotConfig.storageLocation` requires the `--preview=PerTemplateSnapshotLocation` gate; omit it to inherit cluster `--snapshot-location`."
             )
+        if isinstance(vols, list):
+            for v in vols[:500]:
+                if isinstance(v, dict):
+                    ext = v.get("external") or {}
+                    ext_tmpl = (ext.get("template") if isinstance(ext, dict) else None) or v.get("externalVolumeTemplate")
+                    if isinstance(ext_tmpl, dict) and ("storageClassName" in ext_tmpl or "storage_class_name" in ext_tmpl):
+                        errors.append(
+                            f"{path}:{obj_line(ext_tmpl, cur_loc)}: Removed v1.0 field `storageClassName`/`storage_class_name` on external volume; use `externalVolumeClass: {{name: ...}}` in v1.1.x."
+                        )
+        # Check MicroVM 128 MiB minimum actor memory when selector targets microvm
+        ws = doc.get("workerSelector") or {}
+        ws_labels = ws.get("matchLabels") if isinstance(ws, dict) else {}
+        targets_microvm = isinstance(ws_labels, dict) and any(
+            "microvm" in str(val).lower() for val in ws_labels.values()
+        )
+        res_top = doc.get("resources") or {}
+        lim_top = res_top.get("limits") if isinstance(res_top, dict) else {}
+        if targets_microvm and isinstance(lim_top, dict) and "memoryBytes" in lim_top:
+            try:
+                mb = int(str(lim_top["memoryBytes"]))
+                if mb < 134217728:
+                    errors.append(
+                        f"{path}:{key_line(lim_top, 'memoryBytes', cur_loc)}: MicroVM ActorTemplate `resources.limits.memoryBytes` ({mb}) is below the 128 MiB (134217728) minimum."
+                    )
+            except ValueError:
+                pass
 
         containers = doc.get("containers") or []
         if isinstance(containers, list):
@@ -519,11 +545,106 @@ def validate_doc(
                 if isinstance(args_list, list):
                     check_arg_secrets(errors, warnings, path, key_line(c, "args", c_loc), args_list[:500])
 
+    if kind == "EgressPolicy":
+        rules = doc.get("rules") or []
+        if isinstance(rules, list):
+            for r in rules[:200]:
+                if not isinstance(r, dict):
+                    continue
+                for scheme in ("http", "https"):
+                    blk = r.get(scheme)
+                    if not isinstance(blk, dict):
+                        continue
+                    eff = blk.get("effects") or {}
+                    rh_list = eff.get("replaceHeaders") if isinstance(eff, dict) else []
+                    if not isinstance(rh_list, list):
+                        continue
+                    for rh in rh_list[:50]:
+                        if not isinstance(rh, dict):
+                            continue
+                        rloc = obj_line(rh, cur_loc)
+                        if "actorJwt" in rh and isinstance(rh["actorJwt"], dict):
+                            aj = rh["actorJwt"]
+                            if not aj.get("audiences"):
+                                errors.append(f"{path}:{rloc}: EgressPolicy `actorJwt.audiences` must contain at least one audience.")
+                            exp = aj.get("expirationSeconds")
+                            if exp is not None:
+                                try:
+                                    exp_i = int(str(exp))
+                                    if exp_i < 300 or exp_i > 3600:
+                                        errors.append(f"{path}:{key_line(aj, 'expirationSeconds', rloc)}: EgressPolicy `actorJwt.expirationSeconds` ({exp_i}) must be between 300 and 3600.")
+                                except ValueError:
+                                    pass
+                        if "tokenExchange" in rh and isinstance(rh["tokenExchange"], dict):
+                            te = rh["tokenExchange"]
+                            turl = str(te.get("tokenUrl", "")).strip()
+                            if turl and not turl.startswith("https://"):
+                                errors.append(f"{path}:{key_line(te, 'tokenUrl', rloc)}: EgressPolicy `tokenExchange.tokenUrl` (`{turl}`) must use `https://`.")
+                            saj = te.get("subjectActorJwt")
+                            if isinstance(saj, dict):
+                                exp = saj.get("expirationSeconds")
+                                if exp is not None:
+                                    try:
+                                        exp_i = int(str(exp))
+                                        if exp_i < 300 or exp_i > 3600:
+                                            errors.append(f"{path}:{key_line(saj, 'expirationSeconds', rloc)}: EgressPolicy `tokenExchange.subjectActorJwt.expirationSeconds` ({exp_i}) must be between 300 and 3600.")
+                                    except ValueError:
+                                        pass
+
     if kind in ("WorkerPool", "ComputeClass"):
         meta = doc.get("metadata") or {}
         m_name = str(meta.get("name", "")) if isinstance(meta, dict) else ""
         exempt_e2 = (kind == "ComputeClass") and bool(SYS_POOL_NAME_RE.search(m_name))
         walk_worker_infra(doc, kind, errors, warnings, path, cur_loc, exempt_e2=exempt_e2)
+
+        if kind == "WorkerPool":
+            spec = doc.get("spec") or {}
+            if isinstance(spec, dict):
+                sclasses = spec.get("sandboxClasses") or []
+                is_microvm = isinstance(sclasses, list) and any(
+                    isinstance(sc, dict) and str(sc.get("name", "")).strip().lower() == "microvm"
+                    for sc in sclasses
+                )
+                if is_microvm:
+                    wimg = str(spec.get("workerImage", ""))
+                    if "ateworker-gvisor" in wimg:
+                        errors.append(
+                            f"{path}:{key_line(spec, 'workerImage', cur_loc)}: MicroVM WorkerPool uses gVisor image `{wimg}`; use `ateworker-microvm` instead."
+                        )
+                    if not _dict_contains_key(spec, "ate.dev/kvm", set(), [5000]):
+                        warnings.append(
+                            f"{path}:{cur_loc}: MicroVM WorkerPool does not explicitly request `ate.dev/kvm: 1` (required on KVM nodes; verify if `ate-controller` injects it or set it explicitly)."
+                        )
+
+        if kind == "ComputeClass":
+            spec = doc.get("spec") or {}
+            if isinstance(spec, dict):
+                pd = spec.get("priorityDefaults") or {}
+                nested = isinstance(pd, dict) and (pd.get("enableNestedVirtualization") is True or str(pd.get("enableNestedVirtualization", "")).lower() == "true")
+                if not nested:
+                    for pr in (spec.get("priorities") or []):
+                        if isinstance(pr, dict) and (pr.get("enableNestedVirtualization") is True or str(pr.get("enableNestedVirtualization", "")).lower() == "true"):
+                            nested = True
+                            break
+                npa = spec.get("nodePoolAutoCreation") or {}
+                auto_create = isinstance(npa, dict) and (npa.get("enabled") is True or str(npa.get("enabled", "")).lower() == "true")
+                has_min_cap = bool(spec.get("minimumCapacity")) or any(
+                    isinstance(pr, dict) and bool(pr.get("minimumCapacity")) for pr in (spec.get("priorities") or [])
+                )
+                if nested and auto_create and not has_min_cap:
+                    warnings.append(
+                        f"{path}:{cur_loc}: Nested-virtualization ComputeClass enables `nodePoolAutoCreation` without `minimumCapacity`; because GKE NAP cannot see `ate.dev/kvm` on 0-node pools, pair it with `minimumCapacity.targetNodeCount: 1` or a Standby `CapacityBuffer`."
+                    )
+                # GKE 1.37 ComputeClass rejects quoted string values in linuxNodeConfig.sysctls
+                nsc = (pd.get("nodeSystemConfig") if isinstance(pd, dict) else None) or {}
+                lnc = (nsc.get("linuxNodeConfig") if isinstance(nsc, dict) else None) or {}
+                sysctls = lnc.get("sysctls") if isinstance(lnc, dict) else None
+                if isinstance(sysctls, dict):
+                    for sk, sv in sysctls.items():
+                        if isinstance(sv, str) and not sv.isdigit():
+                            warnings.append(
+                                f"{path}:{key_line(sysctls, sk, cur_loc)}: ComputeClass sysctl `{sk}` has non-integer value `{sv}`; GKE 1.37 requires unquoted integer values."
+                            )
 
 
 # ---------------------------------------------------------------------------

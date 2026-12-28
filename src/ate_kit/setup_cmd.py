@@ -10,7 +10,7 @@ from ate_kit.assets import references_dir, skills_dir
 from ate_kit.runner import kubectl_bin, run_cmd
 
 
-SKILL_NAMES = ("substrate-workflow", "substrate-adopt", "substrate-ops", "substrate-perf")
+SKILL_NAMES = ("substrate-workflow", "substrate-adopt", "substrate-ops", "substrate-perf", "substrate-fleet")
 
 
 def _target_skill_roots(workspace: bool, home: Path, cwd: Path) -> List[Tuple[str, Path]]:

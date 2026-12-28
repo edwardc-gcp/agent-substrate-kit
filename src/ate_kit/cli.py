@@ -10,12 +10,20 @@ from ate_kit import __version__
 from ate_kit.access_cmd import run_access_bind, run_access_get
 from ate_kit.assets import references_dir, script_path
 from ate_kit.benchmark_cmd import run_benchmark
-from ate_kit.egress_cmd import run_egress_allow, run_egress_list
+from ate_kit.egress_cmd import (
+    run_egress_allow,
+    run_egress_allow_jwt,
+    run_egress_allow_wif,
+    run_egress_list,
+)
+from ate_kit.fleet_cmd import run_fleet_dispatch
+from ate_kit.jwt_cmd import run_jwt_jwks, run_jwt_list, run_jwt_rotate_plan
 from ate_kit.runner import compare_template_volumes, parse_manifest_file
 from ate_kit.setup_cmd import run_setup
 from ate_kit.sizing_cmd import NODE_SHAPES, run_sizing
 from ate_kit.teardown_cmd import run_teardown
 from ate_kit.upgrade_cmd import run_upgrade
+from ate_kit.upgrade_plan_cmd import run_upgrade_plan
 
 
 def _run_preflight(_args) -> int:
@@ -133,12 +141,49 @@ def build_parser() -> argparse.ArgumentParser:
       action="append",
       help="Zero-Secrets header injection: `Header:Prefix:ate-secret://...` (repeatable).",
   )
+  p_eg_allow.add_argument("--http", action="store_true", help="Use cleartext HTTP rule instead of HTTPS.")
   p_eg_allow.add_argument("--wait", action="store_true", help="Wait for DNS relay + egress gateway cache TTL.")
   p_eg_allow.add_argument("--wait-seconds", type=int, default=15, help="Cache convergence wait seconds (default: 15).")
   p_eg_allow.add_argument("--token-file", help="Path to bearer token for ate-api-server.")
   p_eg_allow.add_argument("--dry-run", action="store_true", help="Preview policy payload without mutating.")
   p_eg_allow.add_argument("--json", action="store_true", help="Emit JSON output.")
   p_eg_allow.set_defaults(func=run_egress_allow)
+
+  p_eg_jwt = eg_sub.add_parser("allow-jwt", help="Allow a host with per-Actor OIDC JWT header injection (`actorJwt`).")
+  p_eg_jwt.add_argument("actor", help="Actor name.")
+  p_eg_jwt.add_argument("-a", "--atespace", required=True, help="Target Atespace.")
+  p_eg_jwt.add_argument("--host", required=True, help="Allowed hostname (e.g. pr-gate.coding-fleet.svc.cluster.local).")
+  p_eg_jwt.add_argument("--port", type=int, action="append", help="Allowed port number (default: 443, or 80 with --http).")
+  p_eg_jwt.add_argument("--http", action="store_true", help="Use cleartext HTTP rule (e.g. in-cluster service) instead of HTTPS.")
+  p_eg_jwt.add_argument("--audience", action="append", required=True, help="Expected JWT audience (repeatable).")
+  p_eg_jwt.add_argument("--expiration", type=int, default=900, help="JWT lifetime in seconds (300..3600; default: 900).")
+  p_eg_jwt.add_argument("--header", default="Authorization", help="Header to replace (default: Authorization).")
+  p_eg_jwt.add_argument("--prefix", default="Bearer ", help="Prefix before JWT (default: 'Bearer ').")
+  p_eg_jwt.add_argument("--wait", action="store_true", help="Wait for DNS relay + egress gateway cache TTL.")
+  p_eg_jwt.add_argument("--wait-seconds", type=int, default=15, help="Cache convergence wait seconds (default: 15).")
+  p_eg_jwt.add_argument("--token-file", help="Path to bearer token for ate-api-server.")
+  p_eg_jwt.add_argument("--dry-run", action="store_true", help="Preview policy payload without mutating.")
+  p_eg_jwt.add_argument("--json", action="store_true", help="Emit JSON output.")
+  p_eg_jwt.set_defaults(func=run_egress_allow_jwt)
+
+  p_eg_wif = eg_sub.add_parser("allow-wif", help="Allow a Google API host via RFC 8693 STS Workload Identity Federation (`tokenExchange`).")
+  p_eg_wif.add_argument("actor", help="Actor name.")
+  p_eg_wif.add_argument("-a", "--atespace", required=True, help="Target Atespace.")
+  p_eg_wif.add_argument("--host", required=True, help="Allowed Google API host (e.g. storage.googleapis.com).")
+  p_eg_wif.add_argument("--port", type=int, action="append", help="Allowed port number (default: 443).")
+  p_eg_wif.add_argument("--project-number", required=True, help="Numeric GCP project number hosting the WIF pool.")
+  p_eg_wif.add_argument("--pool", required=True, help="Workload Identity Pool ID.")
+  p_eg_wif.add_argument("--provider", required=True, help="Workload Identity Pool OIDC Provider ID.")
+  p_eg_wif.add_argument("--scope", action="append", help="OAuth scope (default: https://www.googleapis.com/auth/cloud-platform).")
+  p_eg_wif.add_argument("--expiration", type=int, default=3600, help="Subject Actor JWT lifetime in seconds (300..3600; default: 3600).")
+  p_eg_wif.add_argument("--header", default="Authorization", help="Header to replace (default: Authorization).")
+  p_eg_wif.add_argument("--prefix", default="Bearer ", help="Prefix before exchanged access token (default: 'Bearer ').")
+  p_eg_wif.add_argument("--wait", action="store_true", help="Wait for DNS relay + egress gateway cache TTL.")
+  p_eg_wif.add_argument("--wait-seconds", type=int, default=15, help="Cache convergence wait seconds (default: 15).")
+  p_eg_wif.add_argument("--token-file", help="Path to bearer token for ate-api-server.")
+  p_eg_wif.add_argument("--dry-run", action="store_true", help="Preview policy payload without mutating.")
+  p_eg_wif.add_argument("--json", action="store_true", help="Emit JSON output.")
+  p_eg_wif.set_defaults(func=run_egress_allow_wif)
 
   # access
   p_acc = sub.add_parser("access", help="Manage OpenFGA AccessPolicy bindings and scoped JWT tokens.")
@@ -226,6 +271,59 @@ def build_parser() -> argparse.ArgumentParser:
   p_bm.add_argument("--fail-on-503", action="store_true", help="Exit 1 if any HTTP 503 response occurs.")
   p_bm.add_argument("--json", action="store_true", help="Emit structured JSON output.")
   p_bm.set_defaults(func=run_benchmark)
+
+  # jwt
+  p_jwt = sub.add_parser("jwt", help="Inspect Actor JWT signing keys, export OIDC JWKS, and plan zero-downtime rotation.")
+  jwt_sub = p_jwt.add_subparsers(dest="jwt_cmd", required=True)
+
+  p_jwt_ls = jwt_sub.add_parser("list", help="List Actor JWT signing keys in actor-id-jwt-pool.")
+  p_jwt_ls.add_argument("--name", default="actor-id-jwt-pool", help="Pool Secret name (default: actor-id-jwt-pool).")
+  p_jwt_ls.add_argument("--namespace", default="ate-system", help="Secret namespace (default: ate-system).")
+  p_jwt_ls.add_argument("--token-file", help="Path to bearer token.")
+  p_jwt_ls.add_argument("--json", action="store_true", help="Emit JSON output.")
+  p_jwt_ls.set_defaults(func=run_jwt_list)
+
+  p_jwt_jwks = jwt_sub.add_parser("jwks", help="Fetch live OIDC JWKS from ate-idp-server (ready for WIF --jwk-json-path).")
+  p_jwt_jwks.add_argument("--namespace", default="ate-system", help="System namespace (default: ate-system).")
+  p_jwt_jwks.add_argument("--service", default="idp", help="IDP Service name (default: idp).")
+  p_jwt_jwks.add_argument("--jwks-url", help="Optional direct JWKS URL (skips port-forward).")
+  p_jwt_jwks.add_argument("--out", help="Write JWKS JSON to this file path (mode 600).")
+  p_jwt_jwks.add_argument("--json", action="store_true", help="Emit JSON output.")
+  p_jwt_jwks.set_defaults(func=run_jwt_jwks)
+
+  p_jwt_plan = jwt_sub.add_parser("rotate-plan", help="Print the 6-step zero-downtime Actor JWT key rotation runbook.")
+  p_jwt_plan.add_argument("--name", default="actor-id-jwt-pool", help="Pool Secret name.")
+  p_jwt_plan.add_argument("--namespace", default="ate-system", help="Secret namespace.")
+  p_jwt_plan.add_argument("--alg", choices=["ES256", "RS256"], help="Optional new signing algorithm.")
+  p_jwt_plan.add_argument("--wif-pool", help="Optional GCP Workload Identity Pool ID to include JWKS sync commands.")
+  p_jwt_plan.add_argument("--wif-provider", help="Optional GCP WIF OIDC Provider ID.")
+  p_jwt_plan.add_argument("--project", help="Optional GCP Project ID for gcloud WIF commands.")
+  p_jwt_plan.add_argument("--json", action="store_true", help="Emit JSON output.")
+  p_jwt_plan.set_defaults(func=run_jwt_rotate_plan)
+
+  # fleet
+  p_fl = sub.add_parser("fleet", help="Dispatch parallel heterogeneous tasks across a coding-agent Actor fleet.")
+  fl_sub = p_fl.add_subparsers(dest="fleet_cmd", required=True)
+
+  p_fl_disp = fl_sub.add_parser("dispatch", help="Concurrently dispatch coding/triage tasks through a gateway.")
+  p_fl_disp.add_argument("--base-url", required=True, help="Fleet gateway base URL (e.g. http://127.0.0.1:8080).")
+  p_fl_disp.add_argument("--tasks", required=True, help="Path to tasks JSON file or inline JSON array.")
+  p_fl_disp.add_argument("--path-template", default="/actors/{actor}/solve", help="Default path template with {actor}.")
+  p_fl_disp.add_argument("--method", default="POST", choices=["GET", "POST", "PUT", "get", "post", "put"], help="Default HTTP method (default: POST).")
+  p_fl_disp.add_argument("--concurrency", type=int, default=3, help="Max concurrent requests (default: 3).")
+  p_fl_disp.add_argument("--timeout", type=float, default=60.0, help="Per-task HTTP timeout in seconds (default: 60).")
+  p_fl_disp.add_argument("--save-json", help="Save dispatch report JSON to this path.")
+  p_fl_disp.add_argument("--fail-on-error", action="store_true", help="Exit 1 if any task returns non-2xx.")
+  p_fl_disp.add_argument("--json", action="store_true", help="Emit JSON output.")
+  p_fl_disp.set_defaults(func=run_fleet_dispatch)
+
+  # upgrade-plan
+  p_up = sub.add_parser("upgrade-plan", help="Audit 9-component version skew, preview gates, and 4-phase rolling upgrade order.")
+  p_up.add_argument("--system-namespace", default="ate-system", help="Substrate system namespace (default: ate-system).")
+  p_up.add_argument("--target-version", help="Planned target Substrate release tag (e.g. v1.2.0).")
+  p_up.add_argument("--token-file", help="Path to bearer token for ate-api-server.")
+  p_up.add_argument("--json", action="store_true", help="Emit JSON output.")
+  p_up.set_defaults(func=run_upgrade_plan)
 
   # docs
   p_docs = sub.add_parser("docs", help="Print curated ate.dev raw Markdown documentation URLs.")

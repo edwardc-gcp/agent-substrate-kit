@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline unit tests for the unified `ate-kit` CLI (`src/ate_kit/`)."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -76,10 +78,11 @@ volumes:
 """
 
 
-def run_cli(argv):
+def run_cli(argv, extra_env=None):
   out = io.StringIO()
   err = io.StringIO()
-  with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+  ctx = mock.patch.dict(os.environ, extra_env, clear=False) if extra_env else mock.patch.dict(os.environ, {}, clear=False)
+  with ctx, mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
     rc = cli.main(argv)
   return rc, out.getvalue(), err.getvalue()
 
@@ -94,7 +97,7 @@ class ZeroInstallLauncherTests(unittest.TestCase):
         capture_output=True, text=True, check=False,
     )
     self.assertEqual(res.returncode, 0, msg=res.stderr)
-    self.assertIn("ate-kit 0.3.1", res.stdout)
+    self.assertIn("ate-kit 0.4.0", res.stdout)
     res_docs = subprocess.run(
         [str(launcher), "docs"],
         capture_output=True, text=True, check=False,
@@ -464,6 +467,233 @@ class BenchmarkCommandTests(unittest.TestCase):
     finally:
       server.shutdown()
       server.server_close()
+
+  def test_egress_allow_jwt_and_wif_dry_run(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      stub = Path(tmp) / "kubectl"
+      stub.write_text(
+          "#!/usr/bin/env bash\n"
+          "if [[ \"$1\" == \"ate\" && \"$2\" == \"get\" ]]; then\n"
+          "  echo 'Actor has no egress policy'\n"
+          "  exit 0\n"
+          "fi\n"
+          "exit 0\n",
+          encoding="utf-8",
+      )
+      stub.chmod(0o755)
+      env = {"KUBECTL_BIN": str(stub)}
+
+      # 1. allow-jwt with --http
+      rc, out, err = run_cli([
+          "egress", "allow-jwt", "coder-inc-201", "-a", "coding-fleet",
+          "--host", "pr-gate.coding-fleet.svc.cluster.local",
+          "--port", "8080", "--http",
+          "--audience", "https://pr-gate.coding-fleet.svc",
+          "--expiration", "900", "--dry-run", "--json",
+      ], extra_env=env)
+      self.assertEqual(rc, 0, msg=err)
+      doc = json.loads(out)
+      rule = doc["payload"]["rules"][0]
+      self.assertIn("http", rule)
+      rh = rule["http"]["effects"]["replaceHeaders"][0]
+      self.assertEqual(rh["actorJwt"]["audiences"], ["https://pr-gate.coding-fleet.svc"])
+      self.assertEqual(rh["actorJwt"]["expirationSeconds"], 900)
+
+      # 2. allow-jwt rejects invalid expiration < 300
+      rc_bad, _, _ = run_cli([
+          "egress", "allow-jwt", "coder-inc-201", "-a", "coding-fleet",
+          "--host", "pr-gate.coding-fleet.svc.cluster.local",
+          "--audience", "https://pr-gate.coding-fleet.svc",
+          "--expiration", "60", "--dry-run",
+      ], extra_env=env)
+      self.assertEqual(rc_bad, 2)
+
+      # 3. allow-wif generates exact RFC 8693 Google Cloud STS tokenExchange
+      rc, out, err = run_cli([
+          "egress", "allow-wif", "coder-inc-201", "-a", "coding-fleet",
+          "--host", "storage.googleapis.com",
+          "--project-number", "123456789012",
+          "--pool", "ate-pool", "--provider", "ate-idp",
+          "--dry-run", "--json",
+      ], extra_env=env)
+      self.assertEqual(rc, 0, msg=err)
+      doc = json.loads(out)
+      te = doc["payload"]["rules"][0]["https"]["effects"]["replaceHeaders"][0]["tokenExchange"]
+      self.assertEqual(te["tokenUrl"], "https://sts.googleapis.com/v1/token")
+      self.assertEqual(
+          te["subjectActorJwt"]["audiences"],
+          ["https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-pool/providers/ate-idp"],
+      )
+      self.assertEqual(
+          te["audiences"],
+          ["//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-pool/providers/ate-idp"],
+      )
+      self.assertEqual(te["requestedTokenType"], "urn:ietf:params:oauth:token-type:access_token")
+
+  def test_jwt_list_jwks_and_rotate_plan(self):
+    # Serve mock JWKS over local HTTP
+    class JwksHandler(BaseHTTPRequestHandler):
+      def do_GET(self):
+        payload = json.dumps({"keys": [{"kty": "EC", "kid": "kid-old-1", "alg": "ES256"}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+      def log_message(self, format, *args):
+        return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), JwksHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+      with tempfile.TemporaryDirectory() as tmp:
+        stub = Path(tmp) / "kubectl"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo 'KEY ID       ALG    STATUS'\n"
+            "echo 'kid-old-1    ES256  active'\n"
+            "echo 'kid-new-2    ES256  published'\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        rc, out, err = run_cli(["jwt", "list", "--json"], extra_env={"KUBECTL_BIN": str(stub)})
+        self.assertEqual(rc, 0, msg=err)
+        j = json.loads(out)
+        self.assertEqual(j["count"], 2)
+        self.assertTrue(j["keys"][0]["active"])
+        self.assertFalse(j["keys"][1]["active"])
+
+        jwks_out = Path(tmp) / "jwks.json"
+        rc, out, err = run_cli([
+            "jwt", "jwks", "--jwks-url", f"http://127.0.0.1:{port}/openid/v1/jwks",
+            "--out", str(jwks_out), "--json",
+        ])
+        self.assertEqual(rc, 0, msg=err)
+        self.assertTrue(jwks_out.is_file())
+        self.assertEqual(json.loads(out)["kids"], ["kid-old-1"])
+
+        rc, out, err = run_cli([
+            "jwt", "rotate-plan", "--wif-pool", "ate-pool", "--wif-provider", "ate-idp", "--json",
+        ])
+        self.assertEqual(rc, 0, msg=err)
+        plan = json.loads(out)
+        self.assertTrue(any("update-oidc" in s["command"] for s in plan["steps"]))
+    finally:
+      server.shutdown()
+      server.server_close()
+
+  def test_fleet_dispatch_parallel(self):
+    class FleetHandler(BaseHTTPRequestHandler):
+      def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+        actor = self.path.split("/")[2]
+        resp = json.dumps({
+            "actor": actor,
+            "ticket": body.get("ticket"),
+            "tests_passed": True,
+            "pr_sub": f"actor/coding-fleet/{actor}",
+            "jwt_kid": "kid-1234567890",
+        }).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+
+      def log_message(self, format, *args):
+        return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FleetHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+      tasks = json.dumps([
+          {"actor": "coder-inc-201", "body": {"ticket": "INC-201"}},
+          {"actor": "coder-inc-202", "body": {"ticket": "INC-202"}},
+          {"actor": "coder-inc-203", "body": {"ticket": "INC-203"}},
+      ])
+      rc, out, err = run_cli([
+          "fleet", "dispatch",
+          "--base-url", f"http://127.0.0.1:{port}",
+          "--tasks", tasks,
+          "--concurrency", "3",
+          "--fail-on-error", "--json",
+      ])
+      self.assertEqual(rc, 0, msg=err)
+      rep = json.loads(out)
+      self.assertEqual(rep["ok"], 3)
+      self.assertEqual(rep["failed"], 0)
+      self.assertEqual(rep["results"][0]["response"]["pr_sub"], "actor/coding-fleet/coder-inc-201")
+    finally:
+      server.shutdown()
+      server.server_close()
+
+  def test_upgrade_plan_and_v04_validators(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      stub = Path(tmp) / "kubectl"
+      stub.write_text(
+          "#!/usr/bin/env bash\n"
+          "if [[ \"$1\" == \"-n\" && \"$3\" == \"get\" && \"$4\" == \"deploy\" ]]; then\n"
+          "  echo '{\"spec\":{\"replicas\":2,\"template\":{\"spec\":{\"containers\":[{\"image\":\"ghcr.io/agent-substrate/substrate/ate-api-server:v1.1.0\",\"args\":[]}]}}},\"status\":{\"readyReplicas\":2}}'\n"
+          "  exit 0\n"
+          "fi\n"
+          "if [[ \"$1\" == \"-n\" && \"$3\" == \"get\" && \"$4\" == \"ds\" ]]; then\n"
+          "  echo '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"image\":\"ghcr.io/agent-substrate/substrate/atelet:v1.1.0\"}]}}},\"status\":{\"numberReady\":3,\"desiredNumberScheduled\":3}}'\n"
+          "  exit 0\n"
+          "fi\n"
+          "if [[ \"$1\" == \"get\" && \"$2\" == \"workerpools\" ]]; then\n"
+          "  echo '{\"items\":[{\"metadata\":{\"namespace\":\"coding-fleet\",\"name\":\"warm-microvm-coders\"},\"spec\":{\"replicas\":1,\"workerImage\":\"ghcr.io/agent-substrate/substrate/ateworker-microvm:v1.1.0\",\"sandboxClasses\":[{\"name\":\"microvm\"}]}}]}'\n"
+          "  exit 0\n"
+          "fi\n"
+          "if [[ \"$1\" == \"ate\" && \"$2\" == \"get\" && \"$3\" == \"actors\" ]]; then\n"
+          "  echo '{\"items\":[]}'\n"
+          "  exit 0\n"
+          "fi\n"
+          "exit 0\n",
+          encoding="utf-8",
+      )
+      stub.chmod(0o755)
+      rc, out, err = run_cli(["upgrade-plan", "--target-version", "v1.2.0", "--json"], extra_env={"KUBECTL_BIN": str(stub)})
+      self.assertEqual(rc, 0, msg=err)
+      rep = json.loads(out)
+      self.assertTrue(rep["rollback_guaranteed"])
+      self.assertEqual(rep["component_versions"]["ate-api-server"], "v1.1.0")
+      self.assertEqual(rep["workerpools"][0]["sandbox_class"], "microvm")
+
+      # Validate bad microvm WorkerPool (using gvisor image) + bad actorJwt exp
+      bad_wp = Path(tmp) / "bad_wp.yaml"
+      bad_wp.write_text(
+          "apiVersion: ate.dev/v1\nkind: WorkerPool\nmetadata:\n  name: bad-mvm\nspec:\n"
+          "  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.1.0\n"
+          "  sandboxClasses:\n  - name: microvm\n",
+          encoding="utf-8",
+      )
+      res_v = subprocess.run(
+          [sys.executable, "-B", str(ROOT / "scripts" / "ate_validate.py"), str(bad_wp)],
+          capture_output=True, text=True, check=False,
+      )
+      self.assertEqual(res_v.returncode, 1)
+      self.assertIn("ateworker-microvm", res_v.stdout)
+
+      bad_eg = Path(tmp) / "bad_eg.yaml"
+      bad_eg.write_text(
+          "rules:\n- https:\n    hostnames: [storage.googleapis.com]\n    effects:\n      replaceHeaders:\n"
+          "      - header: Authorization\n        tokenExchange:\n          tokenUrl: http://insecure.example.com/token\n"
+          "          subjectActorJwt:\n            audiences: [a]\n            expirationSeconds: 100\n",
+          encoding="utf-8",
+      )
+      res_e = subprocess.run(
+          [sys.executable, "-B", str(ROOT / "scripts" / "ate_validate.py"), str(bad_eg)],
+          capture_output=True, text=True, check=False,
+      )
+      self.assertEqual(res_e.returncode, 1)
+      self.assertIn("https://", res_e.stdout)
+      self.assertIn("300 and 3600", res_e.stdout)
 
 
 if __name__ == "__main__":
